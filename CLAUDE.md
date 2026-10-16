@@ -39,7 +39,7 @@ un échec, pas un skip.
 `pre-push` lance le check complet et bloque le push si rouge. WIP : `git push --no-verify`.
 
 **Hooks Claude Code** (`.claude/settings.json`, automatiques) :
-- `PostToolUse` sur édition d'un fichier surveillé → `check.sh --fast`.
+- Plus de hook par édition (tripwire v0.17.0) : lancer `./scripts/check.sh --fast` soi-même en cours de route ; le `Stop` bloque une fois par état rouge.
 - `Stop` → `check.sh --fast` (garde-fou ~1 s avant de conclure). Le build complet
   (le check strict (shellcheck niveau warning)) n'est PAS relancé à chaque fin de
   tour : il reste garanti au pre-push git.

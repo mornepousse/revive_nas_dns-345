@@ -11,3 +11,4 @@ backup/
 
 # Python bytecode
 __pycache__/
+.tripwire-off
