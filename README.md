@@ -1371,10 +1371,7 @@ The Doozan kernel 6.5.7 works but is not the latest. Building a newer kernel req
 │   ├── kirkwood-dns325.dtb            # Original DTB (PCI-E disabled) ✗
 │   └── kirkwood-dns345.dts            # Custom DTS (ts419 PCI-E + dns325 GPIO/LM75)
 ├── scripts/
-│   ├── check.sh                       # Anti-regression tripwire — single source of truth
-│   ├── install-hooks.sh               # Enables the versioned git hooks (run once per clone)
 │   ├── apply-audit-fixes.sh           # Pushes the stability fixes to a running NAS
-│   ├── hooks/                         # pre-push + Claude Code hooks, all calling check.sh
 │   ├── patch_uboot.py                 # U-Boot patcher for automatic Debian boot
 │   ├── harden.sh                      # Security hardening (firewall, SSH, Samba, NFS port pinning)
 │   ├── webui.py                       # Web dashboard (deployed as /usr/local/bin/nas-dashboard.py)

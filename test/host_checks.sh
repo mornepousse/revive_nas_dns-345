@@ -7,7 +7,6 @@
 #
 # Ce script-ci ne vérifie que ce qui est vérifiable hors cible : syntaxe, lint,
 # compilation du device tree, et cohérence entre le README et le contenu du repo.
-# Il est appelé par scripts/check.sh, qui reste la source unique de vérité.
 #
 # Usage:
 #   host_checks.sh            -> phase rapide (portes 1 à 6)
@@ -54,8 +53,8 @@ if [ "${#SH_FILES[@]}" -eq 0 ] || [ "${#PY_FILES[@]}" -eq 0 ]; then
 fi
 
 # ---------------------------------------------------------------- mode strict
-# Uniquement les portes supplémentaires : scripts/check.sh a déjà lancé la
-# phase rapide avant d'arriver ici, inutile de la refaire.
+# Uniquement les portes supplémentaires : le mode normal se lance à part,
+# avant celui-ci.
 if [ "$STRICT" -eq 1 ]; then
   need shellcheck shellcheck || exit 1
   note "7. shellcheck -S warning (${#SH_FILES[@]} fichiers)"
