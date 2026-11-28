@@ -910,6 +910,10 @@ cat > /etc/samba/smb.conf << 'EOF'
    browseable = yes
    read only = no
    guest ok = yes
+   force user = nasdata
+   # Rootfs archives (backup-rootfs.sh), root 0700: hidden from SMB, otherwise a
+   # guest could rename the directory (/srv/data belongs to nasdata).
+   veto files = /.nas-rootfs/
    create mask = 0664
    directory mask = 0775
 EOF
