@@ -554,7 +554,7 @@ et `scripts/nas/nas-health.default` : chaque clé de `DEFAULTS` en commentaire a
 
 ---
 
-- [ ] Lot 4 : API, page et documentation de la santé
+- [x] Lot 4 : API, page et documentation de la santé
 
 > **Reports de la revue du Lot 3 (2026-11-28)** — à intégrer :
 > - **T11/T12** : `replication.pugin.value.days_to_full` peut valoir `null` (pente ≤ 0, JSON strict sans `inf`) ; un contrôle `freshness` sans suffixe existe quand `/srv/data` n'est pas monté ou que `top_dirs` échoue.
@@ -628,6 +628,10 @@ def test_banner_unknown_state_says_why(self):  # état absent -> "état du colle
 ---
 
 - [ ] Lot 5 : pouvoir reconstruire (sauvegarde rootfs, import, déploiement) et mise en service
+
+> **Reports de la revue du Lot 4 (2026-11-28)** :
+> - **Décision de Mae** : `legacy_smart` ne sert plus `temp` d'un relevé de plus de `SMART_TEMP_MAX_AGE = 4500` s (75 min), daté du futur ou mal typé ; un disque en veille a donc une température vide.
+> - **`ha-monitoring.yaml`** (non suivi) : `temp ""` donne 0 °C via `| int` ; ajouter un `default`/`availability_template` — à proposer à Mae, fichier hors dépôt.
 
 ### Tâche 14 : `backup-rootfs.sh` réécrit
 
