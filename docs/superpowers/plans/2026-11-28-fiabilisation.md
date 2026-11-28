@@ -627,7 +627,7 @@ def test_banner_unknown_state_says_why(self):  # état absent -> "état du colle
 
 ---
 
-- [ ] Lot 5 : pouvoir reconstruire (sauvegarde rootfs, import, déploiement) et mise en service — Tâches 14-17 faites et revues ; Tâche 18 en attente du feu vert de Mae
+- [ ] Lot 5 : pouvoir reconstruire (sauvegarde rootfs, import, déploiement) et mise en service — Tâches 14-17 faites et revues ; Tâche 18 étapes 1-3 faites (déployé le 2026-11-28 21:48, idempotence vérifiée), étapes 4-6 en attente
 
 > **Reports de la revue du Lot 4 (2026-11-28)** :
 > - **Décision de Mae** : `legacy_smart` ne sert plus `temp` d'un relevé de plus de `SMART_TEMP_MAX_AGE = 4500` s (75 min), daté du futur ou mal typé ; un disque en veille a donc une température vide.
@@ -737,8 +737,8 @@ Usage : `sh scripts/deploy.sh [--dry-run] [--rebaseline-smart] [user@host]` (dé
 Écritures sur l'unique copie des données : **chaque étape ci-dessous se fait après accord explicite de Mae.**
 
 - [x] **Étape 1 :** créer `/etc/restic-replication/remote` (`REMOTE=replication@pugin.ovh:`, `0600 root`) — avant tout déploiement de `repliquer-pugin`, sinon la réplication de 5 h 30 échoue.
-- [ ] **Étape 2 :** `sh scripts/deploy.sh --dry-run`, relu avec Mae ; puis `sh scripts/deploy.sh`. Attendu : `health.status` affiché, `/api/status` contient les clés historiques plus `health`.
-- [ ] **Étape 3 :** relancer `sh scripts/deploy.sh` → aucune sauvegarde créée dans `/root/backup-deploy/` (idempotence).
+- [x] **Étape 2 :** `sh scripts/deploy.sh --dry-run`, relu avec Mae ; puis `sh scripts/deploy.sh`. Attendu : `health.status` affiché, `/api/status` contient les clés historiques plus `health`.
+- [x] **Étape 3 :** relancer `sh scripts/deploy.sh` → aucune sauvegarde créée dans `/root/backup-deploy/` (idempotence).
 - [ ] **Étape 4 :** lancer `/usr/local/sbin/backup-rootfs.sh` à la main ; attendu : ligne `OK` dans `/var/log/backup-rootfs.log`, `stat -c '%U:%G %a' /srv/data/.nas-rootfs` = `root:root 700`, `su -s /bin/sh nobody -c 'ls /srv/data/.nas-rootfs'` refusé, `testparm -s 2>/dev/null | grep -iE 'force user|admin users'` vide (sinon arrêt et discussion), `rootfs_backup` passe à `ok` au collecte suivant, `df /` inchangé.
 - [ ] **Étape 5 :** le lendemain après 5 h 30 : ligne de succès dans `/var/log/repliquer-pugin.log`, `replication.pugin` = `ok`.
 - [ ] **Étape 6 :** retirer `/usr/local/sbin/backup-rootfs.sh` d'origine s'il porte un autre nom ou chemin que la table ; ajouter à `test/run_tests.sh` un contrôle « `state.json` existe et a moins de 15 min ». **Commit** `test(nas): recette — état du collecteur frais`.
