@@ -18,6 +18,7 @@ docs/superpowers/specs/2026-11-28-fiabilisation-design.md.
 Bibliothèque standard seule (Python 3.11, Debian Bookworm).
 """
 
+import gzip
 import math
 import re
 import time
@@ -508,3 +509,127 @@ def eval_notify(text, now: int) -> dict:
     if parse_notify_conf(text):
         return make_check("ok", True, "webhook configuré", now)
     return make_check("warn", False, "webhook absent : notify.sh n'enverra rien", now)
+
+
+# --- Réplication ---------------------------------------------------------------
+
+_SIZE = re.compile(r"^(\d+(?:\.\d+)?)([KMGTP]?)$")
+_SIZE_UNITS = {"": 0, "K": 1, "M": 2, "G": 3, "T": 4, "P": 5}
+# Heure locale, comme l'écrit `date '+%F %T'` dans repliquer-pugin.
+_REPL_OK = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) depot restic de pugin\.ovh "
+                      r"replique : (\d+) instantanes, (\S+)$")
+
+
+def parse_human_size(s: str) -> int:
+    """Taille au format `du -sh` (puissances de 1024) -> octets ; ValueError sinon."""
+    m = _SIZE.match((s or "").strip())
+    if not m:
+        raise ValueError(f"taille illisible : {s!r}")
+    return int(float(m.group(1)) * 1024 ** _SIZE_UNITS[m.group(2)])
+
+
+def _local_epoch(stamp: str) -> int:
+    return int(time.mktime(time.strptime(stamp, "%Y-%m-%d %H:%M:%S")))
+
+
+def parse_replication_log(text):
+    """Lignes de succès du journal -> [(epoch, instantanés, octets)], dans
+    l'ordre du texte ; None si le journal est illisible. Les échecs et les
+    lignes à taille illisible sont ignorés."""
+    if text is None:
+        return None
+    out = []
+    for line in text.splitlines():
+        m = _REPL_OK.match(line.rstrip("\r"))
+        if not m:
+            continue
+        try:
+            out.append((_local_epoch(m.group(1)), int(m.group(2)), parse_human_size(m.group(3))))
+        except (ValueError, OverflowError):
+            continue
+    return out
+
+
+def read_rotated_logs(base: str):
+    """base.1.gz, base.1 puis base concaténés (ordre chronologique de logrotate) ;
+    None si aucun n'a pu être lu. Juste après une rotation, le dernier succès
+    est dans .1 ou .1.gz : ne lire que base donnerait un crit à tort."""
+    parts = []
+    for path, opener in ((base + ".1.gz", gzip.open), (base + ".1", open), (base, open)):
+        try:
+            with opener(path, "rt", encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except (OSError, EOFError):
+            continue
+        if text and not text.endswith("\n"):
+            text += "\n"
+        parts.append(text)
+    return "".join(parts) if parts else None
+
+
+def project_days_to_full(points, free_bytes: int, now: int, window_days: int = 14):
+    """Jours avant que la croissance du dépôt remplisse free_bytes.
+
+    Moindres carrés sur les points (epoch, octets) des window_days derniers
+    jours ; None si moins de 3 points ou s'ils couvrent moins de 2 jours ;
+    math.inf si la pente est nulle ou négative.
+    """
+    lo = now - window_days * 86400
+    pts = [(t, s) for t, s in points if lo <= t <= now + FUTURE_TOLERANCE_S]
+    if len(pts) < 3:
+        return None
+    ts = [t for t, _ in pts]
+    if max(ts) - min(ts) < 2 * 86400:
+        return None
+    n = len(pts)
+    mt = sum(ts) / n
+    ms = sum(s for _, s in pts) / n
+    var = sum((t - mt) ** 2 for t in ts)
+    slope = sum((t - mt) * (s - ms) for t, s in pts) / var   # octets par seconde
+    if slope <= 0:
+        return math.inf
+    return free_bytes / (slope * 86400)
+
+
+def eval_replication(entries, free_bytes, now: int, max_hours: int, min_days: int) -> dict:
+    """Fraîcheur du dernier succès (crit au-delà de max_hours) et projection de
+    remplissage de /srv/data (warn sous min_days, unknown si incalculable).
+
+    value.days_to_full vaut null quand la croissance est nulle ou négative
+    (math.inf n'est pas du JSON strict) ; le détail le dit.
+    """
+    if entries is None:
+        return make_check("unknown", None, "journal de réplication illisible", now)
+    if not entries:
+        return make_check("crit", None, "aucun succès dans le journal de réplication", now)
+    last_t, snaps, size = max(entries, key=lambda e: e[0])
+    days = project_days_to_full([(t, s) for t, _, s in entries], free_bytes, now) \
+        if free_bytes is not None else None
+    value = {"last_success": last_t, "snapshots": snaps, "size": size,
+             "days_to_full": None if days is None or math.isinf(days) else round(days, 1)}
+    statuses, notes = [], []
+    if _past_epoch(last_t, now) is None:
+        statuses.append("unknown")
+        notes.append("dernier succès daté du futur (horloge ?)")
+    else:
+        hours = (now - last_t) // 3600
+        if now - last_t > max_hours * 3600:
+            statuses.append("crit")
+            notes.append(f"dernier succès il y a {hours} h")
+        else:
+            statuses.append("ok")
+            notes.append(f"dernier succès il y a {hours} h, {snaps} instantanés")
+    if free_bytes is None:
+        statuses.append("unknown")
+        notes.append("espace libre de /srv/data inconnu")
+    elif days is None:
+        statuses.append("unknown")
+        notes.append("historique insuffisant pour la projection")
+    elif math.isinf(days):
+        notes.append("dépôt stable ou en baisse")
+    elif days < min_days:
+        statuses.append("warn")
+        notes.append(f"/srv/data plein dans {days:.0f} j au rythme actuel")
+    else:
+        notes.append(f"/srv/data plein dans {days:.0f} j au rythme actuel")
+    return make_check(worst(statuses), value, " ; ".join(notes), now)
