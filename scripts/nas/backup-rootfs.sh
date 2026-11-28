@@ -8,7 +8,7 @@
 #   YYYY-MM-DD HH:MM:SS ECHEC: <raison>
 #
 # Pas de notification ici : c'est nas-health qui signale une sauvegarde trop
-# ancienne. Restauration : README, « Restaurer le rootfs depuis une archive ».
+# ancienne. Restauration : README, « Restoring the rootfs from an archive ».
 set -euo pipefail
 
 RAID_DEV="/dev/md0"

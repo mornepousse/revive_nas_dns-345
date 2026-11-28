@@ -1393,6 +1393,85 @@ reading's temperature is not served as current.
 
 ---
 
+## Deploying from the repository
+
+`scripts/deploy.sh` installs every file listed in `scripts/nas/deploy.manifest`
+(source, destination, mode, and an optional `once` flag) and writes the manifest
+that the `drift` check of `nas-health` compares against. Run it from the repository:
+
+```bash
+sh scripts/deploy.sh --dry-run          # diff -u of every file against the NAS, nothing written
+sh scripts/deploy.sh                    # deploy to root@192.168.1.27
+sh scripts/deploy.sh --rebaseline-smart # same, then refix the SMART baseline (after a disk swap)
+sh scripts/deploy.sh root@<nas-ip>      # another host
+```
+
+- **Prerequisites**, checked before anything is written (exit 1 otherwise):
+  `/etc/restic-replication/remote` readable on the NAS, and `nice`, `ionice`,
+  `flock`, `python3` installed. `remote` holds the replication target, one line
+  `REMOTE=<account>@<host>:`, mode `0600`, owner root. It is not in this public
+  repository; without it `repliquer-pugin` fails at its next run.
+- Every destination that differs is copied to `/root/backup-deploy/<YYYYmmdd-HHMMSS>/`
+  before being replaced (written as `dest.deploy-tmp`, then `chmod` and `mv`).
+- `once` entries (`/etc/default/nas-health`) are installed only when absent, so
+  thresholds tuned on the NAS are never overwritten; they are not in the manifest.
+- Then `nas-dashboard` is restarted, `nas-health --force` runs (under the cron's
+  lock) and the global `health.status` read from `/api/status` is printed.
+- Run twice with no change: no backup directory, no file touched.
+
+`/root/transfert.sh` on the NAS is deliberately **not** in the repository: it was a
+one-off copy script and contains a remote address and account.
+
+---
+
+## Restoring the rootfs from an archive
+
+`scripts/nas/backup-rootfs.sh` (cron: Wednesday 03:30, `scripts/nas/backup-rootfs.cron`)
+archives the rootfs of `/dev/sda1` to `/srv/data/.nas-rootfs/rootfs-YYYYmmdd-HHMMSS.tar.gz`
+on the RAID, keeps the 4 most recent, and refuses to run if `/dev/md0` is not the
+device mounted on `/srv/data`. Each run logs one line to `/var/log/backup-rootfs.log`,
+which the `rootfs_backup` check reads.
+
+To rebuild a dead or corrupted rootfs disk:
+
+1. **Boot another system** that can see the RAID disks: the NAS on the USB backup
+   rootfs (above, `root=/dev/sdd1`), or a PC with the disks attached.
+2. **Assemble the RAID read-only** and mount it. Disk letters differ from one
+   machine to another: check with `lsblk` and `mdadm --examine`.
+
+   ```bash
+   mdadm --assemble --readonly /dev/md0 /dev/sda2 /dev/sdb1 /dev/sdc1 /dev/sde1
+   mkdir -p /srv/data && mount -o ro /dev/md0 /srv/data
+   ls -l /srv/data/.nas-rootfs/          # pick an archive, usually the latest
+   ```
+
+3. **Recreate the target filesystem** (here the new `/dev/sda1`, 4 GB) and extract:
+
+   ```bash
+   mkfs.ext3 -L rootfs /dev/sda1
+   mkdir -p /mnt/cible && mount /dev/sda1 /mnt/cible
+   tar --numeric-owner --xattrs --acls -xpzf /srv/data/.nas-rootfs/rootfs-YYYYmmdd-HHMMSS.tar.gz -C /mnt/cible
+   ```
+
+4. **Recreate what the archive excludes**: the swap file and the emptied directories.
+
+   ```bash
+   dd if=/dev/zero of=/mnt/cible/swapfile bs=1M count=512
+   chmod 600 /mnt/cible/swapfile && mkswap /mnt/cible/swapfile
+   mkdir -p /mnt/cible/tmp /mnt/cible/var/tmp /mnt/cible/mnt
+   chmod 1777 /mnt/cible/tmp /mnt/cible/var/tmp
+   ```
+
+5. **Check `/mnt/cible/etc/fstab`**: `/` is `/dev/sda1` (the U-Boot `bootargs` say
+   `root=/dev/sda1`). If a line uses `UUID=`, replace it with the new partition's
+   UUID from `blkid /dev/sda1`: `mkfs` gave it a new one.
+6. `umount /mnt/cible /srv/data`, `mdadm --stop /dev/md0`, put the disk back if
+   needed, and reboot the NAS on its own disk. Then run
+   `sh scripts/deploy.sh --dry-run` from the repository to see whether the restored
+   system is behind the repository.
+
+---
+
 ## Troubleshooting
 
 ### No SATA Disks Detected
@@ -1508,9 +1587,16 @@ The Doozan kernel 6.5.7 works but is not the latest. Building a newer kernel req
 │   ├── harden.sh                      # Security hardening (firewall, SSH, Samba, NFS port pinning)
 │   ├── webui.py                       # Web dashboard (deployed as /usr/local/bin/nas-dashboard.py)
 │   ├── nas_health.py                  # Health collector (deployed as /usr/local/sbin/nas-health)
+│   ├── deploy.sh                      # Deploys the files of nas/deploy.manifest to the NAS
 │   ├── nas/
+│   │   ├── deploy.manifest            # Deployment table: source, destination, mode, once
 │   │   ├── nas-health.cron            # Cron entry for the collector (/etc/cron.d/nas-health)
-│   │   └── nas-health.default         # Thresholds (deployed to /etc/default/nas-health)
+│   │   ├── nas-health.default         # Thresholds (deployed to /etc/default/nas-health)
+│   │   ├── backup-rootfs.sh           # Weekly rootfs archive to /srv/data/.nas-rootfs
+│   │   ├── backup-rootfs.cron         # Its cron entry (/etc/cron.d/backup-rootfs)
+│   │   ├── repliquer-pugin            # Pulls the remote restic repository (target in untracked config)
+│   │   ├── repliquer-pugin.cron       # Its cron entry (/etc/cron.d/repliquer-pugin)
+│   │   └── notify.sh                  # Discord notification (webhook in /etc/restic/notify.conf)
 │   ├── dashboard.init                 # SysV init script for the web dashboard
 │   ├── fan-control.sh                 # Temperature-based fan daemon
 │   ├── fan-control.init               # SysV init script for the fan daemon
@@ -1531,6 +1617,9 @@ The Doozan kernel 6.5.7 works but is not the latest. Building a newer kernel req
 │   ├── run_tests.sh                   # Hardware acceptance suite — runs ON the NAS
 │   ├── host_checks.sh                 # Host-side gates (lint, syntax, DTS, doc drift)
 │   ├── unit_fan_control.sh            # Truth table + properties of the fan state machine
+│   ├── unit_backup_rootfs.sh          # backup-rootfs: md0 check, pruning, log format
+│   ├── unit_repliquer.sh              # repliquer-pugin against a fake rsync
+│   ├── unit_deploy.sh                 # Deployment table and manifest format
 │   └── unit_python.sh                 # Python unit tests (every test_*.py, unittest)
 └── uboot/                             # NAND dumps (not in git — too large)
 ```
