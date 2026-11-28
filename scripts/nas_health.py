@@ -25,6 +25,7 @@ import json
 import math
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -791,6 +792,49 @@ def smartctl_output_usable(rc: int) -> bool:
     return 0 <= rc <= 255 and rc & 0b111 == 0
 
 
+KILL_GRACE_S = 5
+
+
+def run_bounded(cmd, *, timeout, capture_output=False, text=False, errors=None,
+                popen=subprocess.Popen, killpg=os.killpg):
+    """subprocess.run(cmd, timeout=…) dont l'attente reste bornée.
+
+    Après un timeout, subprocess.run tue le processus puis appelle wait() sans
+    borne : un smartctl en état D (disque mourant) figerait le collecteur. Ici
+    le processus démarre dans sa propre session ; au timeout, tout son groupe
+    reçoit SIGKILL, on attend encore KILL_GRACE_S, puis on l'abandonne. Dans
+    tous les cas de timeout, TimeoutExpired est levée. `popen` et `killpg` sont
+    injectables pour les tests.
+    """
+    pipe = subprocess.PIPE if capture_output else None
+    proc = popen(cmd, stdout=pipe, stderr=pipe, text=text, errors=errors,
+                 start_new_session=True)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            out, err = proc.communicate(timeout=KILL_GRACE_S)
+        except subprocess.TimeoutExpired:
+            out = err = None   # processus impossible à tuer : abandonné
+        raise subprocess.TimeoutExpired(cmd, timeout, output=out, stderr=err) from None
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
+# Dossier de premier niveau créé par mkfs.ext4, vide : sa fraîcheur serait
+# unknown en permanence.
+_UNWATCHED_TOP_DIRS = ("lost+found",)
+
+
+def is_watched_top_dir(name: str) -> bool:
+    """Un dossier de 1er niveau de DATA_MOUNT reçoit-il un contrôle de fraîcheur ?
+    Non pour les noms cachés (dont « . » et « .. ») et lost+found."""
+    return bool(name) and not name.startswith(".") and name not in _UNWATCHED_TOP_DIRS
+
+
 def _read_file(path: str, missing_ok: bool = False):
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
@@ -809,7 +853,7 @@ class Probes:
     n'atteint jamais les fonctions pures. `run` est injectable pour les tests.
     """
 
-    def __init__(self, cfg: dict, run=subprocess.run):
+    def __init__(self, cfg: dict, run=run_bounded):
         self.cfg = cfg
         self._run_fn = run
         self.array = os.path.basename(str(cfg["DATA_DEVICE"]))
@@ -903,7 +947,7 @@ class Probes:
     def top_dirs(self):
         with os.scandir(self.cfg["DATA_MOUNT"]) as it:
             return sorted(e.name for e in it
-                          if not e.name.startswith(".") and e.is_dir(follow_symlinks=False))
+                          if is_watched_top_dir(e.name) and e.is_dir(follow_symlinks=False))
 
     def newest_mtime(self, path):
         return newest_mtime(path)
@@ -944,7 +988,10 @@ def _valid_check(c) -> bool:
 
 
 def _reusable(c, now: int, period: int) -> bool:
-    return _valid_check(c) and 0 <= now - c["checked_at"] < period
+    """Contrôle coûteux réutilisable tel quel ? Jamais s'il est unknown : un
+    échec passager (timeout de smartctl) est retenté au passage suivant."""
+    return (_valid_check(c) and c["status"] != "unknown"
+            and 0 <= now - c["checked_at"] < period)
 
 
 def collect(prev, probes, cfg: dict, now: int, force: bool = False,
@@ -1043,7 +1090,7 @@ def collect(prev, probes, cfg: dict, now: int, force: bool = False,
         mounts = get_mounts()
         if mounts is None or data_mount not in mounts:
             raise RuntimeError(f"{data_mount} non monté ou /proc/mounts illisible")
-        for d in probes.top_dirs():
+        for d in filter(is_watched_top_dir, probes.top_dirs()):
             name = f"freshness.{d}"
             old = prev_checks.get(name)
             if not force and _reusable(old, now, period):

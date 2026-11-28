@@ -8,6 +8,7 @@ Fichiers temporaires dans tempfile, aucun état global modifié.
 
 import copy
 import io
+import signal
 import json
 import os
 import subprocess
@@ -25,8 +26,10 @@ from nas_health import (  # noqa: E402
     DEFAULTS,
     Probes,
     collect,
+    is_watched_top_dir,
     load_config,
     main,
+    run_bounded,
     smartctl_output_usable,
     write_state_atomic,
 )
@@ -232,6 +235,16 @@ class TestCollect(unittest.TestCase):
         # Les contrôles bon marché, eux, sont recalculés.
         self.assertEqual(s["checks"]["raid"]["checked_at"], NOW)
 
+    def test_expensive_unknown_not_reused(self):
+        # Un timeout passager ne doit pas figer smart.sda en unknown pour une heure.
+        first = collect(prev_with_scrub(), FakeProbes(), load_config(None), NOW - 600)
+        first["checks"]["smart.sda"] = {"status": "unknown", "value": None,
+                                        "detail": "TimeoutExpired: smartctl", "checked_at": NOW - 600}
+        p = FakeProbes()
+        s = collect(first, p, load_config(None), NOW)
+        self.assertEqual(p.smart_calls, ["sda"])
+        self.assertEqual(s["checks"]["smart.sda"]["status"], "ok")
+
     def test_expensive_refreshed_after_period(self):
         first = collect(prev_with_scrub(), FakeProbes(), load_config(None), NOW - 4000)
         p = FakeProbes()
@@ -279,8 +292,17 @@ class TestCollect(unittest.TestCase):
     def test_baseline_persists_across_runs(self):
         s1 = collect(None, FakeProbes(), load_config(None), NOW - 4000)
         self.assertEqual(s1["memo"]["smart_baseline"]["sda"], {"5": 0, "199": 0})
-        s2 = collect(s1, FakeProbes(), load_config(None), NOW)
-        self.assertEqual(s2["memo"]["smart_baseline"], s1["memo"]["smart_baseline"])
+        # Deuxième passage après la période : l'attribut 5 de sda passe à 3.
+        # La base doit rester 0 (lue dans le memo) et le contrôle signaler la hausse.
+        p = FakeProbes()
+        p.smart_text["sda"] = SMART.replace(
+            "Pre-fail  Always       -       0\n  7", "Pre-fail  Always       -       3\n  7")
+        s2 = collect(s1, p, load_config(None), NOW)
+        self.assertIn("sda", p.smart_calls)
+        self.assertEqual(s2["memo"]["smart_baseline"]["sda"], {"5": 0, "199": 0})
+        self.assertEqual(s2["checks"]["smart.sda"]["value"]["realloc"], 3)
+        self.assertEqual(s2["checks"]["smart.sda"]["status"], "warn")
+        self.assertIn("base 0", s2["checks"]["smart.sda"]["detail"])
         self.assertIsNot(s2["memo"]["smart_baseline"], s1["memo"]["smart_baseline"])
 
     def test_baseline_kept_when_check_reused(self):
@@ -294,6 +316,21 @@ class TestCollect(unittest.TestCase):
         snapshot = copy.deepcopy(prev)
         collect(prev, FakeProbes(), load_config(None), NOW, rebaseline_smart=True)
         self.assertEqual(prev, snapshot)
+
+    def test_freshness_ignores_lost_found(self):
+        p = FakeProbes()
+        p.tops = ["pugin", "lost+found"]
+        s = collect(prev_with_scrub(), p, load_config(None), NOW)
+        self.assertNotIn("freshness.lost+found", s["checks"])
+        self.assertIn("freshness.pugin", s["checks"])
+        self.assertEqual(p.mtime_calls, ["/srv/data/pugin"])
+        self.assertEqual(s["status"], "ok")
+
+    def test_is_watched_top_dir(self):
+        for name in ("pugin", "photos", "lost+found.old", "Lost+Found"):
+            self.assertTrue(is_watched_top_dir(name), name)
+        for name in ("lost+found", ".nas-rootfs", ".", "..", ""):
+            self.assertFalse(is_watched_top_dir(name), name)
 
     def test_freshness_per_top_dir(self):
         p = FakeProbes()
@@ -413,6 +450,108 @@ class TestStateFile(unittest.TestCase):
             rc = main(["--state", os.path.join(blocker, "state.json"),
                        "--config", os.path.join(d, "x")], probes=FakeProbes(), now=NOW, **quiet())
             self.assertEqual(rc, 1)
+
+
+class TestCronFile(unittest.TestCase):
+    def test_cron_uses_flock(self):
+        with open(os.path.join(ROOT, "scripts", "nas", "nas-health.cron"), encoding="utf-8") as f:
+            jobs = [line for line in f.read().splitlines() if line.startswith("*/5 ")]
+        self.assertEqual(len(jobs), 1)
+        self.assertIn("root flock -n /run/nas-health.lock nice -n 19 ionice -c3 "
+                      "/usr/local/sbin/nas-health", jobs[0])
+
+
+class FakePopen:
+    """Processus factice : `outcomes` = réponses successives de communicate(),
+    un tuple (stdout, stderr) ou une exception à lever."""
+
+    def __init__(self, outcomes, returncode=0):
+        self.outcomes = list(outcomes)
+        self.returncode = None
+        self.final_rc = returncode
+        self.pid = 4242
+        self.timeouts = []
+        self.waited = False
+
+    def communicate(self, timeout=None):
+        self.timeouts.append(timeout)
+        o = self.outcomes.pop(0)
+        if isinstance(o, BaseException):
+            raise o
+        self.returncode = self.final_rc
+        return o
+
+    def wait(self, timeout=None):   # interdit : wait() sans borne fige le collecteur
+        self.waited = True
+        raise AssertionError("wait() appelé")
+
+
+class TestRunBounded(unittest.TestCase):
+    def make(self, proc):
+        calls = {"popen": [], "killpg": []}
+
+        def popen(cmd, **kw):
+            calls["popen"].append((cmd, kw))
+            return proc
+
+        def killpg(pgid, sig):
+            calls["killpg"].append((pgid, sig))
+        return calls, popen, killpg
+
+    def test_normal_completion(self):
+        proc = FakePopen([("sortie", "")], returncode=4)
+        calls, popen, killpg = self.make(proc)
+        r = run_bounded(["smartctl", "-H"], timeout=60, capture_output=True, text=True,
+                        errors="replace", popen=popen, killpg=killpg)
+        self.assertIsInstance(r, subprocess.CompletedProcess)
+        self.assertEqual((r.args, r.returncode, r.stdout, r.stderr),
+                         (["smartctl", "-H"], 4, "sortie", ""))
+        cmd, kw = calls["popen"][0]
+        self.assertIs(kw["start_new_session"], True)
+        self.assertEqual(kw["stdout"], subprocess.PIPE)
+        self.assertEqual(kw["stderr"], subprocess.PIPE)
+        self.assertIs(kw["text"], True)
+        self.assertEqual(kw["errors"], "replace")
+        self.assertEqual(proc.timeouts, [60])
+        self.assertEqual(calls["killpg"], [])
+
+    def test_timeout_kills_group_then_raises(self):
+        proc = FakePopen([subprocess.TimeoutExpired("smartctl", 60), ("partiel", "")])
+        calls, popen, killpg = self.make(proc)
+        with self.assertRaises(subprocess.TimeoutExpired) as cm:
+            run_bounded(["smartctl"], timeout=60, capture_output=True, text=True,
+                        popen=popen, killpg=killpg)
+        self.assertEqual(calls["killpg"], [(4242, signal.SIGKILL)])
+        self.assertEqual(proc.timeouts, [60, 5])
+        self.assertEqual(cm.exception.output, "partiel")
+        self.assertFalse(proc.waited)
+
+    def test_unkillable_process_abandoned(self):
+        # État D : SIGKILL sans effet, le second communicate expire aussi.
+        proc = FakePopen([subprocess.TimeoutExpired("smartctl", 60),
+                          subprocess.TimeoutExpired("smartctl", 5)])
+        calls, popen, killpg = self.make(proc)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            run_bounded(["smartctl"], timeout=60, capture_output=True, text=True,
+                        popen=popen, killpg=killpg)
+        self.assertEqual(calls["killpg"], [(4242, signal.SIGKILL)])
+        self.assertEqual(proc.timeouts, [60, 5])
+        self.assertFalse(proc.waited)
+
+    def test_group_already_gone(self):
+        proc = FakePopen([subprocess.TimeoutExpired("dmesg", 60), ("", "")])
+
+        def popen(cmd, **kw):
+            return proc
+
+        def killpg(pgid, sig):
+            raise ProcessLookupError()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            run_bounded(["dmesg"], timeout=60, capture_output=True, text=True,
+                        popen=popen, killpg=killpg)
+
+    def test_probes_default_runner(self):
+        self.assertIs(Probes(load_config(None))._run_fn, run_bounded)
 
 
 class TestDefaultFile(unittest.TestCase):
