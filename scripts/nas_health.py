@@ -18,7 +18,9 @@ docs/superpowers/specs/2026-11-28-fiabilisation-design.md.
 Bibliothèque standard seule (Python 3.11, Debian Bookworm).
 """
 
+import math
 import re
+import time
 
 STATE_PATH = "/var/lib/nas-health/state.json"
 DEFAULTS_PATH = "/etc/default/nas-health"
@@ -326,3 +328,121 @@ def eval_smartd(running, now: int) -> dict:
     if running:
         return make_check("ok", True, "smartd actif", now)
     return make_check("warn", False, "smartd arrêté", now)
+
+
+# --- Espace, systèmes de fichiers, ATA, horloge, notify ---------------------------
+
+def _unescape_mount(field: str) -> str:
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), field)
+
+
+def parse_mounts(text: str) -> dict:
+    """/proc/mounts -> {point: {"device", "fstype", "options": [...]}} ; le
+    dernier montage d'un point l'emporte (montage superposé)."""
+    out = {}
+    for line in (text or "").splitlines():
+        f = line.split()
+        if len(f) < 4:
+            continue
+        out[_unescape_mount(f[1])] = {"device": _unescape_mount(f[0]), "fstype": f[2],
+                                      "options": f[3].split(",")}
+    return out
+
+
+def eval_space(mount: str, mounts, st, warn: int, crit: int, now: int) -> dict:
+    """Pourcentage utilisé comme df : ceil(used * 100 / (used + avail)).
+
+    Un point non monté donne unknown : statvfs mesurerait le système de
+    fichiers parent.
+    """
+    if mounts is None:
+        return make_check("unknown", None, "/proc/mounts illisible", now)
+    if mount not in mounts:
+        return make_check("unknown", None, "non monté", now)
+    if st is None:
+        return make_check("unknown", None, "statvfs impossible", now)
+    used = st.f_blocks - st.f_bfree
+    if used + st.f_bavail <= 0:
+        return make_check("unknown", None, "taille nulle", now)
+    pct = math.ceil(used * 100 / (used + st.f_bavail))
+    value = {"pct": pct, "total": st.f_blocks * st.f_frsize, "avail": st.f_bavail * st.f_frsize}
+    status = "crit" if pct >= crit else "warn" if pct >= warn else "ok"
+    return make_check(status, value, f"{pct} % utilisés", now)
+
+
+def parse_tune2fs_errors(text):
+    """« FS Error count » de `tune2fs -l` ; 0 si la ligne manque d'une sortie
+    valide, None si la sortie n'est pas un listing de superbloc."""
+    if not text or "Filesystem magic number:" not in text:
+        return None
+    m = re.search(r"^FS Error count:\s*(\d+)", text, re.MULTILINE)
+    return int(m.group(1)) if m else 0
+
+
+def eval_filesystems(mounts, errors: dict, required: list, now: int) -> dict:
+    if mounts is None:
+        return make_check("unknown", None, "/proc/mounts illisible", now)
+    statuses, notes, value = ["ok"], [], {}
+    for point in list(dict.fromkeys(list(required) + list(errors))):
+        n = errors.get(point)
+        info = mounts.get(point)
+        if info is None:
+            value[point] = None
+            if point in required:
+                statuses.append("crit")
+                notes.append(f"{point} non monté")
+            continue
+        ro = "ro" in info["options"]
+        value[point] = {"device": info["device"], "ro": ro, "errors": n}
+        if ro:
+            statuses.append("crit")
+            notes.append(f"{point} en lecture seule")
+        if n is None:
+            statuses.append("unknown")
+            notes.append(f"{point} : compteur d'erreurs illisible")
+        elif n > 0:
+            statuses.append("warn")
+            notes.append(f"{point} : {n} erreur(s) ext4")
+    return make_check(worst(statuses), value, " ; ".join(notes) or "montés rw, sans erreur", now)
+
+
+_ATA_ERROR = re.compile(r"\bata\d+(?:\.\d+)?: exception Emask|\bI/O error, dev \w+")
+
+
+def count_ata_errors(dmesg):
+    """Lignes d'erreur ATA ou d'E/S bloc du noyau ; None si dmesg illisible."""
+    if dmesg is None:
+        return None
+    return sum(1 for line in dmesg.splitlines() if _ATA_ERROR.search(line))
+
+
+def eval_ata(n, now: int) -> dict:
+    if n is None:
+        return make_check("unknown", None, "dmesg illisible", now)
+    if n > 0:
+        return make_check("warn", n, f"{n} erreur(s) ATA/E-S depuis le boot", now)
+    return make_check("ok", 0, "aucune erreur ATA depuis le boot", now)
+
+
+def eval_clock(now: int, ntp_running, min_year: int) -> dict:
+    year = time.gmtime(now).tm_year
+    value = {"year": year, "ntp": ntp_running}
+    if year < min_year:
+        return make_check("crit", value, f"année {year} < {min_year}", now)
+    if ntp_running is None:
+        return make_check("unknown", value, "état NTP illisible", now)
+    if not ntp_running:
+        return make_check("warn", value, "NTP arrêté", now)
+    return make_check("ok", value, "heure plausible, NTP actif", now)
+
+
+def parse_notify_conf(text) -> bool:
+    """Vrai si notify.conf définit un DISCORD_WEBHOOK non vide."""
+    return bool(parse_defaults(text or "").get("DISCORD_WEBHOOK"))
+
+
+def eval_notify(text, now: int) -> dict:
+    # La valeur du webhook n'est jamais recopiée dans l'état servi.
+    if parse_notify_conf(text):
+        return make_check("ok", True, "webhook configuré", now)
+    return make_check("warn", False, "webhook absent : notify.sh n'enverra rien", now)
