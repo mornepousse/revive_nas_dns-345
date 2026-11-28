@@ -253,7 +253,7 @@ def test_version_string_ok(self): assert scan_text("f", "U-Boot 1.1.4 Marvell 3.
 
 ---
 
-- [ ] Lot 2 : collecteur, fonctions pures (première moitié)
+- [x] Lot 2 : collecteur, fonctions pures (première moitié)
 
 ### Tâche 4 : Socle du module et fixtures réelles
 
@@ -411,6 +411,12 @@ def test_notify(self):             # 'DISCORD_WEBHOOK="https://x"' -> ok ; 'DISC
 ---
 
 - [ ] Lot 3 : collecteur, deuxième moitié et exécution
+
+> **Reports de la revue du Lot 2 (2026-11-28)** — à intégrer :
+> - **T10, `Probes.smartctl`** : code retour bitmask. Passer le texte si rc vaut 2 (veille) ou ne porte que les bits 3 à 7 ; `None` si bit 0 ou 1, ou timeout. Même règle « `None` sur timeout ou rc ≠ 0 » pour `tune2fs`, mdstat, mounts (une sortie tronquée ne doit jamais atteindre les fonctions pures).
+> - **T10, scrub** : `last_sync_action` vient de sysfs `md/last_sync_action` (`none` après boot), jamais du `state.json` précédent ; passer aussi `parse_dmesg_check_interrupted(...)` en `dmesg_interrupted` à `update_scrub_memo`.
+> - **T14** : vérifier que le périphérique monté sur `DATA_MOUNT` est bien `DATA_DEVICE` (aujourd'hui ni `eval_space` ni `eval_filesystems` ne le comparent).
+> - **T11/T12** : `smart.<dev>.value.health` peut valoir `null`, et `realloc`/`pending`/`offline_unc`/`crc` aussi ; le webui et `ha-monitoring.yaml` doivent le tolérer.
 
 ### Tâche 8 : Réplication (journal, rotation, projection)
 
