@@ -1,0 +1,4 @@
+# Collecteur de santé du NAS. Voir scripts/nas_health.py dans le dépôt.
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+*/5 * * * * root nice -n 19 ionice -c3 /usr/local/sbin/nas-health >> /var/log/nas-health.log 2>&1

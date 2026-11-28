@@ -1,0 +1,34 @@
+# Seuils du collecteur de santé (voir scripts/nas_health.py dans le dépôt).
+# Chaque ligne commentée donne la valeur par défaut ; décommenter pour la changer.
+
+# Espace utilisé, en % (comme df).
+#SPACE_WARN_PCT=85
+#SPACE_CRIT_PCT=95
+
+# Dernier scrub (checkarray) terminé : warn au-delà de N jours.
+#SCRUB_MAX_DAYS=40
+
+# Dernier succès de repliquer-pugin : crit au-delà de N heures.
+#REPLICATION_MAX_HOURS=36
+# Projection de remplissage de DATA_MOUNT : warn en dessous de N jours.
+#PROJECTION_MIN_DAYS=60
+
+# Dernière archive du rootfs réussie : warn au-delà de N jours.
+#ROOTFS_BACKUP_MAX_DAYS=8
+
+# Horloge : une année inférieure est crit (RTC remise à zéro).
+#MIN_YEAR=2026
+
+# Période des contrôles coûteux (SMART, fraîcheur), en secondes.
+#EXPENSIVE_PERIOD_S=3600
+# Disque en veille sans relevé SMART depuis N secondes : unknown.
+#SMART_STALE_S=86400
+#SMART_DEVICES="sda sdb sdc sdd"
+
+#DATA_MOUNT=/srv/data
+#DATA_DEVICE=/dev/md0
+#ROOT_DEVICE=/dev/sda1
+
+# Fraîcheur : seuil optionnel par dossier de 1er niveau de DATA_MOUNT
+# (sans seuil, la date est seulement exposée).
+#FRESHNESS_MAX_DAYS_pugin=2

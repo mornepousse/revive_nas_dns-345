@@ -18,10 +18,16 @@ docs/superpowers/specs/2026-11-28-fiabilisation-design.md.
 Bibliothèque standard seule (Python 3.11, Debian Bookworm).
 """
 
+import argparse
 import gzip
+import hashlib
+import json
 import math
 import os
 import re
+import subprocess
+import sys
+import tempfile
 import time
 
 STATE_PATH = "/var/lib/nas-health/state.json"
@@ -757,3 +763,410 @@ def eval_drift(manifest, actual: dict, now: int) -> dict:
     if manifest["dirty"]:
         notes.append("arbre sale au déploiement")
     return make_check("warn" if changed or missing else "ok", value, " ; ".join(notes), now)
+
+
+# --- Sondes ------------------------------------------------------------------
+
+PROBE_TIMEOUT_S = 60
+REPLICATION_LOG = "/var/log/repliquer-pugin.log"
+ROOTFS_LOG = "/var/log/backup-rootfs.log"
+NOTIFY_CONF = "/etc/restic/notify.conf"
+MANIFEST_PATH = "/var/lib/nas-health/manifest"
+_DEV_NAME = re.compile(r"^[A-Za-z0-9]+$")
+
+
+def smartctl_output_usable(rc: int) -> bool:
+    """La sortie de smartctl peut-elle atteindre parse_smartctl ?
+
+    Code retour bitmask (smartctl(8)) : bit 0 = ligne de commande, bit 1 =
+    ouverture du périphérique (mais `-n standby` sort aussi en 2 quand le disque
+    dort), bit 2 = commande ATA en échec ou checksum faux : sortie inutilisable.
+    Bits 3 à 7 = constats sur le disque lui-même (verdict FAILED, attributs
+    sous le seuil, journaux d'erreurs) : la sortie est complète et c'est elle
+    qui les rapporte.
+    """
+    if rc == 2:
+        return True
+    return 0 <= rc <= 255 and rc & 0b111 == 0
+
+
+def _read_file(path: str, missing_ok: bool = False):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except FileNotFoundError:
+        if missing_ok:
+            return None
+        raise
+
+
+class Probes:
+    """Entrées-sorties réelles du NAS, une méthode par source.
+
+    Chaque méthode rend le texte ou la valeur brute, ou lève. Une commande qui
+    dépasse PROBE_TIMEOUT_S ou sort en erreur rend None : une sortie tronquée
+    n'atteint jamais les fonctions pures. `run` est injectable pour les tests.
+    """
+
+    def __init__(self, cfg: dict, run=subprocess.run):
+        self.cfg = cfg
+        self._run_fn = run
+        self.array = os.path.basename(str(cfg["DATA_DEVICE"]))
+
+    def _run(self, cmd):
+        try:
+            return self._run_fn(cmd, timeout=PROBE_TIMEOUT_S, capture_output=True,
+                                text=True, errors="replace")
+        except subprocess.TimeoutExpired:
+            return None
+
+    def _run_ok(self, cmd):
+        r = self._run(cmd)
+        return r.stdout if r is not None and r.returncode == 0 else None
+
+    def _pidof(self, name):
+        r = self._run(["pidof", name])
+        if r is None or r.returncode not in (0, 1):
+            return None
+        return r.returncode == 0
+
+    def _md(self, attr):
+        return _read_file(f"/sys/block/{self.array}/md/{attr}").strip()
+
+    def mdstat(self):
+        return _read_file("/proc/mdstat")
+
+    def sync_action(self):
+        return self._md("sync_action")
+
+    def last_sync_action(self):
+        return self._md("last_sync_action")
+
+    def mismatch_cnt(self):
+        return int(self._md("mismatch_cnt"))
+
+    def dmesg(self):
+        return self._run_ok(["dmesg"])
+
+    def btime(self):
+        m = re.search(r"^btime\s+(\d+)", _read_file("/proc/stat"), re.MULTILINE)
+        if not m:
+            raise ValueError("btime absent de /proc/stat")
+        return int(m.group(1))
+
+    def smartctl(self, dev):
+        if not _DEV_NAME.match(dev):
+            raise ValueError(f"nom de disque invalide : {dev!r}")
+        r = self._run(["smartctl", "-n", "standby", "-H", "-A", f"/dev/{dev}"])
+        if r is None or not smartctl_output_usable(r.returncode):
+            return None
+        return r.stdout
+
+    def smartd_running(self):
+        return self._pidof("smartd")
+
+    def ntp_running(self):
+        return self._pidof("ntpd")
+
+    def mounts(self):
+        return _read_file("/proc/mounts")
+
+    def statvfs(self, mount):
+        return os.statvfs(mount)
+
+    def tune2fs(self, device):
+        return self._run_ok(["tune2fs", "-l", device])
+
+    def replication_log(self):
+        return read_rotated_logs(REPLICATION_LOG)
+
+    def notify_conf(self):
+        return _read_file(NOTIFY_CONF, missing_ok=True)
+
+    def rootfs_log(self):
+        return _read_file(ROOTFS_LOG, missing_ok=True)
+
+    def manifest(self):
+        return _read_file(MANIFEST_PATH, missing_ok=True)
+
+    def sha256(self, path):
+        h = hashlib.sha256()
+        try:
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 16), b""):
+                    h.update(chunk)
+        except FileNotFoundError:
+            return None
+        return h.hexdigest()
+
+    def top_dirs(self):
+        with os.scandir(self.cfg["DATA_MOUNT"]) as it:
+            return sorted(e.name for e in it
+                          if not e.name.startswith(".") and e.is_dir(follow_symlinks=False))
+
+    def newest_mtime(self, path):
+        return newest_mtime(path)
+
+
+# --- Collecte ----------------------------------------------------------------
+
+def _soft(fn, *args):
+    """fn(*args), ou None si la sonde lève : pour une donnée secondaire dont
+    l'absence est déjà rendue « illisible » par la fonction d'évaluation."""
+    try:
+        return fn(*args)
+    except Exception:
+        return None
+
+
+def _once(fn):
+    """Sonde partagée entre plusieurs contrôles : appelée une seule fois, son
+    exception relevée pour chaque contrôle qui la consulte."""
+    box = []
+
+    def get():
+        if not box:
+            try:
+                box.append((True, fn()))
+            except Exception as e:
+                box.append((False, e))
+        ok, v = box[0]
+        if ok:
+            return v
+        raise v
+    return get
+
+
+def _valid_check(c) -> bool:
+    return (isinstance(c, dict) and c.get("status") in STATUSES
+            and _is_epoch(c.get("checked_at")) and "value" in c and "detail" in c)
+
+
+def _reusable(c, now: int, period: int) -> bool:
+    return _valid_check(c) and 0 <= now - c["checked_at"] < period
+
+
+def collect(prev, probes, cfg: dict, now: int, force: bool = False,
+            rebaseline_smart: bool = False) -> dict:
+    """Nouvel état complet ; `prev` (état précédent, éventuellement abîmé) n'est
+    pas modifié. Chaque contrôle est isolé : une sonde qui lève rend ce
+    contrôle-là unknown, avec l'exception dans detail."""
+    force = force or rebaseline_smart
+    prev = prev if isinstance(prev, dict) else {}
+    prev_checks = prev.get("checks") if isinstance(prev.get("checks"), dict) else {}
+    prev_memo = prev.get("memo") if isinstance(prev.get("memo"), dict) else {}
+    period = cfg["EXPENSIVE_PERIOD_S"]
+    data_mount = cfg["DATA_MOUNT"]
+    array = os.path.basename(str(cfg["DATA_DEVICE"]))
+    checks = {}
+
+    def run(name, fn):
+        try:
+            checks[name] = fn()
+        except Exception as e:
+            checks[name] = make_check("unknown", None, f"{type(e).__name__}: {e}", now)
+
+    def get_mounts():
+        text = mounts_text()
+        return parse_mounts(text) if text is not None else None
+
+    mounts_text = _once(probes.mounts)
+    dmesg = _once(probes.dmesg)
+
+    # RAID : une lecture de /proc/mdstat qui échoue donne unknown, pas crit.
+    def raid():
+        text = probes.mdstat()
+        if text is None:
+            return make_check("unknown", None, "/proc/mdstat illisible", now)
+        return eval_raid(parse_mdstat(text, array), _soft(probes.mismatch_cnt), now)
+    run("raid", raid)
+
+    # Scrub : last_sync_action vient de sysfs, jamais de l'état précédent.
+    old_scrub = prev_memo.get("scrub")
+    scrub_memo = {"value": old_scrub}
+
+    def scrub():
+        text = _soft(dmesg)
+        bt = _soft(probes.btime)
+        done = interrupted = None
+        if text is not None and bt is not None:
+            done = parse_dmesg_check_done(text, bt, array)
+            interrupted = parse_dmesg_check_interrupted(text, bt, array)
+        memo = update_scrub_memo(old_scrub, _soft(probes.sync_action),
+                                 _soft(probes.last_sync_action), done, now,
+                                 dmesg_interrupted=interrupted)
+        scrub_memo["value"] = memo
+        return eval_scrub(memo, now, cfg["SCRUB_MAX_DAYS"])
+    run("scrub", scrub)
+
+    # SMART : contrôle coûteux, ligne de base mémorisée par disque.
+    old_base = prev_memo.get("smart_baseline")
+    baselines = {} if rebaseline_smart or not isinstance(old_base, dict) else {
+        k: dict(v) for k, v in old_base.items() if isinstance(v, dict)}
+    for dev in str(cfg["SMART_DEVICES"]).split():
+        name = f"smart.{dev}"
+        old = prev_checks.get(name)
+        if not force and _reusable(old, now, period):
+            checks[name] = old
+            continue
+
+        def smart(dev=dev, old=old):
+            check, base = eval_smart(parse_smartctl(probes.smartctl(dev)), baselines.get(dev),
+                                     old if _valid_check(old) else None, now,
+                                     cfg["SMART_STALE_S"])
+            if base is not None:
+                baselines[dev] = base
+            return check
+        run(name, smart)
+
+    run("smartd", lambda: eval_smartd(probes.smartd_running(), now))
+
+    def space(mount):
+        mounts = get_mounts()
+        st = probes.statvfs(mount) if mounts is not None and mount in mounts else None
+        return eval_space(mount, mounts, st, cfg["SPACE_WARN_PCT"], cfg["SPACE_CRIT_PCT"], now)
+    for mount in ("/", data_mount):
+        run(f"space.{mount}", lambda mount=mount: space(mount))
+
+    def replication():
+        sp = checks.get(f"space.{data_mount}")
+        free = sp["value"]["avail"] if sp and sp["status"] != "unknown" else None
+        entries = parse_replication_log(probes.replication_log())
+        return eval_replication(entries, free, now, cfg["REPLICATION_MAX_HOURS"],
+                                cfg["PROJECTION_MIN_DAYS"])
+    run("replication.pugin", replication)
+
+    # Fraîcheur : contrôle coûteux, un par dossier de 1er niveau. Si /srv/data
+    # n'est pas monté, le parcours mesurerait un dossier vide du rootfs.
+    def freshness():
+        mounts = get_mounts()
+        if mounts is None or data_mount not in mounts:
+            raise RuntimeError(f"{data_mount} non monté ou /proc/mounts illisible")
+        for d in probes.top_dirs():
+            name = f"freshness.{d}"
+            old = prev_checks.get(name)
+            if not force and _reusable(old, now, period):
+                checks[name] = old
+                continue
+            run(name, lambda d=d: eval_freshness(
+                probes.newest_mtime(os.path.join(data_mount, d)), now,
+                cfg.get(FRESHNESS_PREFIX + d)))
+    try:
+        freshness()
+    except Exception as e:
+        checks["freshness"] = make_check("unknown", None, f"{type(e).__name__}: {e}", now)
+
+    run("rootfs_backup", lambda: eval_rootfs_backup(parse_rootfs_log(probes.rootfs_log()), now,
+                                                    cfg["ROOTFS_BACKUP_MAX_DAYS"]))
+
+    def filesystems():
+        mounts = get_mounts()
+        required = ["/", data_mount]
+        errors = {}
+        for point in required:
+            info = (mounts or {}).get(point)
+            errors[point] = (parse_tune2fs_errors(_soft(probes.tune2fs, info["device"]))
+                             if info else None)
+        return eval_filesystems(mounts, errors, required, now)
+    run("filesystems", filesystems)
+
+    run("ata_errors", lambda: eval_ata(count_ata_errors(dmesg()), now))
+    run("clock", lambda: eval_clock(now, _soft(probes.ntp_running), cfg["MIN_YEAR"]))
+    run("notify_config", lambda: eval_notify(probes.notify_conf(), now))
+
+    def drift():
+        manifest = parse_manifest(probes.manifest())
+        actual = {dest: _soft(probes.sha256, dest) for dest in (manifest or {}).get("files", {})}
+        return eval_drift(manifest, actual, now)
+    run("drift", drift)
+
+    return {"version": 1, "generated_at": int(now),
+            "status": worst(c["status"] for c in checks.values()),
+            "checks": checks,
+            "memo": {"scrub": scrub_memo["value"], "smart_baseline": baselines}}
+
+
+def write_state_atomic(path: str, state: dict) -> None:
+    """Écrit `state` en JSON strict (pas de NaN ni d'infini) dans un fichier
+    temporaire du même répertoire, fsync, puis rename : un lecteur voit
+    l'ancien état ou le nouveau, jamais un fichier tronqué."""
+    data = json.dumps(state, allow_nan=False, ensure_ascii=False, sort_keys=True) + "\n"
+    d = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".state.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(data)
+            f.flush()
+            os.fchmod(f.fileno(), 0o644)
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    try:
+        dfd = os.open(d, os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass
+
+
+def _load_state(path: str):
+    """État précédent, ou None s'il est absent, illisible, tronqué ou mal typé."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            state = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return None
+    return state if isinstance(state, dict) else None
+
+
+def main(argv=None, probes=None, now=None, out=None, err=None) -> int:
+    """Point d'entrée cron. Sort en 0 même si le statut est crit (c'est une
+    donnée), en 1 seulement si l'état n'a pas pu être écrit. `probes`, `now`,
+    `out` et `err` ne servent qu'aux tests."""
+    out = sys.stdout if out is None else out
+    err = sys.stderr if err is None else err
+    ap = argparse.ArgumentParser(prog="nas-health", description="Collecteur de santé du NAS.")
+    ap.add_argument("--state", default=STATE_PATH)
+    ap.add_argument("--config", default=DEFAULTS_PATH)
+    ap.add_argument("--force", action="store_true",
+                    help="recalculer aussi les contrôles coûteux (SMART, fraîcheur)")
+    ap.add_argument("--rebaseline-smart", action="store_true",
+                    help="refixer la ligne de base SMART (après remplacement d'un disque)")
+    args = ap.parse_args(argv)
+
+    try:
+        cfg_text = _read_file(args.config, missing_ok=True)
+    except (OSError, ValueError) as e:
+        print(f"nas-health: configuration illisible, défauts utilisés : {e}", file=err)
+        cfg_text = None
+    cfg = load_config(cfg_text)
+    prev = _load_state(args.state)
+    now = int(time.time()) if now is None else int(now)
+    state = collect(prev, probes if probes is not None else Probes(cfg), cfg, now,
+                    force=args.force, rebaseline_smart=args.rebaseline_smart)
+    try:
+        d = os.path.dirname(os.path.abspath(args.state))
+        if not os.path.isdir(d):
+            os.makedirs(d, mode=0o755)
+            os.chmod(d, 0o755)
+        write_state_atomic(args.state, state)
+    except (OSError, ValueError) as e:
+        print(f"nas-health: écriture de {args.state} impossible : {e}", file=err)
+        return 1
+    if prev is None or prev.get("status") != state["status"]:
+        bad = ", ".join(f"{k}={c['status']}" for k, c in sorted(state["checks"].items())
+                        if c["status"] != "ok")
+        print(f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(now))} "
+              f"statut {state['status']}" + (f" ({bad})" if bad else ""), file=out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
