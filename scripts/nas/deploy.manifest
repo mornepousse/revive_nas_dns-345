@@ -1,0 +1,17 @@
+# Table de déploiement lue par scripts/deploy.sh.
+# Colonnes : source (relative au dépôt), destination sur le NAS, mode,
+# « once » optionnel = installé seulement si la destination est absente
+# (fichier de réglages que Mae ajuste sur le NAS ; absent du manifeste).
+scripts/webui.py                  /usr/local/bin/nas-dashboard.py   0755
+scripts/fan-control.sh            /usr/local/bin/fan-control.sh     0755
+scripts/fan-control.init          /etc/init.d/fan-control           0755
+scripts/fan-control.default       /etc/default/fan-control          0644
+scripts/smartd.conf               /etc/smartd.conf                  0644
+scripts/nas_health.py             /usr/local/sbin/nas-health        0755
+scripts/nas/nas-health.cron       /etc/cron.d/nas-health            0644
+scripts/nas/nas-health.default    /etc/default/nas-health           0644 once
+scripts/nas/notify.sh             /usr/local/bin/notify.sh          0755
+scripts/nas/repliquer-pugin       /usr/local/sbin/repliquer-pugin   0755
+scripts/nas/repliquer-pugin.cron  /etc/cron.d/repliquer-pugin       0644
+scripts/nas/backup-rootfs.sh      /usr/local/sbin/backup-rootfs.sh  0755
+scripts/nas/backup-rootfs.cron    /etc/cron.d/backup-rootfs         0644
