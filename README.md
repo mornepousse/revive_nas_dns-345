@@ -1025,7 +1025,7 @@ ssh root@<nas-ip> "chmod +x /etc/init.d/nas-dashboard && update-rc.d nas-dashboa
 
 Open `http://<nas-ip>:8080` in a browser.
 
-RAID, SMART, disk usage and the last rootfs backup come from the health collector's state file, not from `smartctl` at each render — see [NAS Health](#nas-health). Without that state (collector not installed yet), the page shows `UNKNOWN` and `?` for them.
+RAID, SMART and the last rootfs backup come from the health collector's state file, not from `smartctl` at each render — see [NAS Health](#nas-health). Without that state (collector not installed yet), the page shows `UNKNOWN` and `?` for them. The Storage card still reads `df` live; only the `disks` key of `/api/status` comes from the state file.
 
 ---
 
@@ -1299,7 +1299,7 @@ into `ok`. The global status is the worst check, in this order:
 |---|---|---|
 | `raid` | `md0` in `/proc/mdstat`: `[n/n]`, `[U…U]`, current action, `mismatch_cnt` | missing, inactive or degraded → crit; resync/recovery → warn; `mismatch_cnt` > 0 → warn |
 | `scrub` | last completed `check` of `md0` (kernel log line, or a `check` → `idle` transition seen by the collector) | none for more than 40 days → warn; none seen yet, observed for less than 40 days → `unknown` |
-| `smart.<dev>` | `smartctl -n standby -H -A` (never wakes a sleeping disk): verdict, temperature, hours, attributes 5, 197, 198, 199 | FAILED → crit; 197 or 198 > 0 → warn; 5 or 199 above the baseline → warn; asleep with no reading for 24 h → `unknown` |
+| `smart.<dev>` | `smartctl -n standby -H -A` (never wakes a sleeping disk): verdict, temperature, hours, attributes 5, 197, 198, 199 | FAILED → crit; 197 or 198 > 0 → warn; 5 or 199 above the baseline → warn; 5 or 199 below the baseline (disk replaced?) → warn, suggesting `--rebaseline-smart`; asleep with no reading for 24 h → `unknown` |
 | `smartd` | `smartd` process | stopped → warn |
 | `space./`, `space./srv/data` | % used (as `df`) | ≥ 85 % warn, ≥ 95 % crit; not mounted → `unknown` |
 | `replication.pugin` | last success in `/var/log/repliquer-pugin.log` (rotated `.1` and `.1.gz` included), repository size history | last success older than 36 h → crit; `/srv/data` projected full in less than 60 days → warn |
@@ -1341,7 +1341,8 @@ value, commented out. Uncomment a line to change it.
 
 Attributes 5 (reallocated sectors) and 199 (UDMA CRC errors) are compared with a
 **baseline** stored on the first reading of each disk: an old disk with a few
-reallocated sectors is not `warn` forever, but any increase is. After replacing a
+reallocated sectors is not `warn` forever, but any increase is. A value below the
+baseline is also `warn` (usually a replaced disk), with a hint to rebaseline. After replacing a
 disk, or once an increase has been looked at, reset the baseline:
 
 ```bash
@@ -1385,7 +1386,10 @@ global status and the list of checks that are not `ok`, worst first.
 `raid` is now `OK`, `DEGRADED`, `SYNCING`, `MISSING` or `UNKNOWN`. `smart` always
 has one entry per disk, with string values (`pending`, `offline_unc`, `crc` added);
 when the state is stale or the check is `unknown`, `health` is `?` and the other
-fields are empty, so an old temperature is never shown as current.
+fields are empty. `temp` alone is also empty when the disk's reading is more than
+75 minutes old (the 1 h period of expensive checks plus 15 min) or dated in the
+future: a disk asleep keeps its last SMART reading for up to 24 h, but that
+reading's temperature is not served as current.
 
 ---
 
