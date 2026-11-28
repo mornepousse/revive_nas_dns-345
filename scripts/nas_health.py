@@ -20,6 +20,7 @@ Bibliothèque standard seule (Python 3.11, Debian Bookworm).
 
 import gzip
 import math
+import os
 import re
 import time
 
@@ -633,3 +634,126 @@ def eval_replication(entries, free_bytes, now: int, max_hours: int, min_days: in
     else:
         notes.append(f"/srv/data plein dans {days:.0f} j au rythme actuel")
     return make_check(worst(statuses), value, " ; ".join(notes), now)
+
+
+# --- Fraîcheur, sauvegarde du rootfs, dérive ------------------------------------
+
+def newest_mtime(path: str):
+    """mtime du fichier le plus récent sous path (parcours sans suivre les
+    liens symboliques, qui sont ignorés) ; None si path est absent ou ne
+    contient aucun fichier. Une entrée illisible est sautée."""
+    best = None
+    stack = [path]
+    while stack:
+        try:
+            it = os.scandir(stack.pop())
+        except OSError:
+            continue
+        with it:
+            for entry in it:
+                try:
+                    if entry.is_symlink():
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(entry.path)
+                    elif entry.is_file(follow_symlinks=False):
+                        m = entry.stat(follow_symlinks=False).st_mtime
+                        if best is None or m > best:
+                            best = m
+                except OSError:
+                    continue
+    return best
+
+
+def eval_freshness(mtime, now: int, max_days) -> dict:
+    """Exposé seulement, sauf seuil FRESHNESS_MAX_DAYS_<dossier> : warn au-delà."""
+    if mtime is None:
+        return make_check("unknown", None, "aucun fichier lisible", now)
+    t = int(mtime)
+    days = (now - t) // 86400
+    if max_days is not None and now - t > max_days * 86400:
+        return make_check("warn", t, f"dernière modification il y a {days} j (seuil {max_days} j)", now)
+    return make_check("ok", t, f"dernière modification il y a {days} j", now)
+
+
+_ROOTFS_OK = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) OK \S+ \S+$")
+
+
+def parse_rootfs_log(text):
+    """Epoch (heure locale) de la dernière ligne OK de backup-rootfs.log, ou None."""
+    last = None
+    for line in (text or "").splitlines():
+        m = _ROOTFS_OK.match(line.rstrip("\r"))
+        if m:
+            try:
+                last = _local_epoch(m.group(1))
+            except (ValueError, OverflowError):
+                continue
+    return last
+
+
+def eval_rootfs_backup(last_ok, now: int, max_days: int) -> dict:
+    if last_ok is None:
+        return make_check("warn", None, "aucune sauvegarde du rootfs réussie", now)
+    if _past_epoch(last_ok, now) is None:
+        return make_check("unknown", last_ok, "dernière sauvegarde datée du futur (horloge ?)", now)
+    days = (now - last_ok) // 86400
+    status = "warn" if now - last_ok > max_days * 86400 else "ok"
+    return make_check(status, last_ok, f"dernière sauvegarde il y a {days} j", now)
+
+
+_MANIFEST_FILE = re.compile(r"^([0-9a-f]{64})  (/.*)$")
+
+
+def parse_manifest(text):
+    """Manifeste de déploiement -> {"commit", "dirty", "files": {dest: sha256}} ;
+    None s'il manque commit ou dirty, ou si une ligne est mal formée."""
+    if not text:
+        return None
+    commit = dirty = None
+    files = {}
+    for line in text.splitlines():
+        line = line.rstrip("\r")
+        if not line.strip():
+            continue
+        m = _MANIFEST_FILE.match(line)
+        if m:
+            files[m.group(2)] = m.group(1)
+            continue
+        m = re.match(r"^commit ([0-9a-f]{40})$", line)
+        if m and commit is None:
+            commit = m.group(1)
+            continue
+        m = re.match(r"^dirty ([01])$", line)
+        if m and dirty is None:
+            dirty = m.group(1) == "1"
+            continue
+        return None
+    if commit is None or dirty is None:
+        return None
+    return {"commit": commit, "dirty": dirty, "files": files}
+
+
+def eval_drift(manifest, actual: dict, now: int) -> dict:
+    """Fichiers installés comparés au manifeste : écart ou absence -> warn."""
+    if manifest is None:
+        return make_check("unknown", None, "manifeste de déploiement absent ou illisible", now)
+    changed, missing = [], []
+    for dest, sha in sorted(manifest["files"].items()):
+        got = actual.get(dest)
+        if got is None:
+            missing.append(dest)
+        elif got != sha:
+            changed.append(dest)
+    value = {"commit": manifest["commit"], "dirty": manifest["dirty"],
+             "files": len(manifest["files"]), "changed": changed, "missing": missing}
+    notes = []
+    if changed:
+        notes.append("modifié(s) depuis le déploiement : " + ", ".join(changed))
+    if missing:
+        notes.append("absent(s) ou illisible(s) : " + ", ".join(missing))
+    if not notes:
+        notes.append(f"{len(manifest['files'])} fichier(s) conformes au commit {manifest['commit'][:12]}")
+    if manifest["dirty"]:
+        notes.append("arbre sale au déploiement")
+    return make_check("warn" if changed or missing else "ok", value, " ; ".join(notes), now)
