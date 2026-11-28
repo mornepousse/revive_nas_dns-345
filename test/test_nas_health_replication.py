@@ -8,6 +8,7 @@ Fichiers temporaires dans tempfile, aucun état global modifié.
 import gzip
 import math
 import os
+import random
 import sys
 import tempfile
 import time
@@ -115,6 +116,19 @@ class TestRotatedLogs(unittest.TestCase):
             with gzip.open(base + ".1.gz", "wt", encoding="utf-8") as f:
                 f.write(success_line("2026-11-20 05:32:06", 36, "13G") + "\n")
             self.assertEqual(len(parse_replication_log(read_rotated_logs(base))), 1)
+
+    def test_read_rotated_logs_corrupt_gz_skipped(self):
+        # En-tête gzip valide suivi d'octets aléatoires : zlib.error à la lecture.
+        with tempfile.TemporaryDirectory() as d:
+            base = os.path.join(d, "repliquer-pugin.log")
+            with open(base + ".1.gz", "wb") as f:
+                f.write(b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03" + random.Random(345).randbytes(256))
+            with open(base, "w", encoding="utf-8") as f:
+                f.write(success_line("2026-11-28 05:34:17", 38, "30G") + "\n")
+            text = read_rotated_logs(base)
+            self.assertIsNotNone(text)
+            self.assertEqual(parse_replication_log(text),
+                             [(local_epoch("2026-11-28 05:34:17"), 38, 30 * GIB)])
 
     def test_read_rotated_logs_none_when_nothing(self):
         with tempfile.TemporaryDirectory() as d:

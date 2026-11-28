@@ -29,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zlib
 
 STATE_PATH = "/var/lib/nas-health/state.json"
 DEFAULTS_PATH = "/etc/default/nas-health"
@@ -566,7 +567,7 @@ def read_rotated_logs(base: str):
         try:
             with opener(path, "rt", encoding="utf-8", errors="replace") as f:
                 text = f.read()
-        except (OSError, EOFError):
+        except (OSError, EOFError, zlib.error):
             continue
         if text and not text.endswith("\n"):
             text += "\n"
