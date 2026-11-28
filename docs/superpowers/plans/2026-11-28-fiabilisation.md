@@ -635,7 +635,7 @@ def test_banner_unknown_state_says_why(self):  # état absent -> "état du colle
 
 > **Reports de la revue du Lot 5 (2026-11-28)** — non bloquants :
 > - `deploy.sh` : `flock` sans délai devant `nas-health` (prévoir `flock -w 300`) ; un `.deploy-tmp` peut rester en cas d'échec de `chmod`/`mv` (déploiement à mi-chemin, signalé par `drift`) ; pas de test du cœur d'écriture (faux `ssh` local sous un `DEPLOY_ROOT`).
-> - `deploy.sh` : seule une alerte est affichée quand des fichiers de `fan-control` ou de `smartd` changent ; **relance automatique des services à trancher par Mae**.
+> - `deploy.sh` : seule une alerte est affichée quand des fichiers de `fan-control` ou de `smartd` changent ; ~~relance automatique à trancher~~ → **Mae a choisi la relance automatique** (2026-11-28) : `daemon_restarts` (testée), `systemctl daemon-reload` si le script init change, relances restantes rappelées par `die`.
 > - `backup-rootfs.sh` : `nice`/`ionice` portent sur `gzip` seul, pas sur `tar` (lettre du plan) ; `du -sh` en locale française donne `1,2G`, refusé par `parse_human_size` (sans effet sous cron).
 > - `unit_repliquer.sh` : chemins « aucun instantané » et `REMOTE` vide non testés.
 
@@ -736,7 +736,7 @@ Usage : `sh scripts/deploy.sh [--dry-run] [--rebaseline-smart] [user@host]` (dé
 
 Écritures sur l'unique copie des données : **chaque étape ci-dessous se fait après accord explicite de Mae.**
 
-- [ ] **Étape 1 :** créer `/etc/restic-replication/remote` (`REMOTE=replication@pugin.ovh:`, `0600 root`) — avant tout déploiement de `repliquer-pugin`, sinon la réplication de 5 h 30 échoue.
+- [x] **Étape 1 :** créer `/etc/restic-replication/remote` (`REMOTE=replication@pugin.ovh:`, `0600 root`) — avant tout déploiement de `repliquer-pugin`, sinon la réplication de 5 h 30 échoue.
 - [ ] **Étape 2 :** `sh scripts/deploy.sh --dry-run`, relu avec Mae ; puis `sh scripts/deploy.sh`. Attendu : `health.status` affiché, `/api/status` contient les clés historiques plus `health`.
 - [ ] **Étape 3 :** relancer `sh scripts/deploy.sh` → aucune sauvegarde créée dans `/root/backup-deploy/` (idempotence).
 - [ ] **Étape 4 :** lancer `/usr/local/sbin/backup-rootfs.sh` à la main ; attendu : ligne `OK` dans `/var/log/backup-rootfs.log`, `stat -c '%U:%G %a' /srv/data/.nas-rootfs` = `root:root 700`, `su -s /bin/sh nobody -c 'ls /srv/data/.nas-rootfs'` refusé, `testparm -s 2>/dev/null | grep -iE 'force user|admin users'` vide (sinon arrêt et discussion), `rootfs_backup` passe à `ok` au collecte suivant, `df /` inchangé.

@@ -1415,6 +1415,12 @@ sh scripts/deploy.sh root@<nas-ip>      # another host
   before being replaced (written as `dest.deploy-tmp`, then `chmod` and `mv`).
 - `once` entries (`/etc/default/nas-health`) are installed only when absent, so
   thresholds tuned on the NAS are never overwritten; they are not in the manifest.
+- If a `fan-control` file changed, `service fan-control restart` runs (preceded by
+  `systemctl daemon-reload` when `/etc/init.d/fan-control` itself changed); if
+  `/etc/smartd.conf` changed, `service smartmontools reload`. A failed restart
+  stops the deployment with an error: check that service by hand. Any error after a
+  daemon file was installed prints the restarts still to run by hand, since the
+  next run sees that file as identical and restarts nothing.
 - Then `nas-dashboard` is restarted, `nas-health --force` runs (under the cron's
   lock) and the global `health.status` read from `/api/status` is printed.
 - Run twice with no change: no backup directory, no file touched.

@@ -151,17 +151,26 @@ echo "ancien" > "$TMP/nas/etc/ok"
 if push_file "$TMP/src" "$TMP/nas/etc/ok" 0644 >/dev/null 2>&1; then fail "tronqué sur existant : réussi"; else pass; fi
 if [ "$(cat "$TMP/nas/etc/ok")" = "ancien" ]; then pass; else fail "fichier existant écrasé par un transfert tronqué"; fi
 
-echo "--- 7. daemon_notice ---"
-command -v daemon_notice >/dev/null 2>&1 || fail "daemon_notice() introuvable"
-got=$(daemon_notice /usr/local/sbin/nas-health /etc/cron.d/nas-health)
+echo "--- 7. daemon_restarts ---"
+# Imprime exactement les commandes de relance, une par ligne, que deploy.sh
+# exécute ensuite sur le NAS (décision de Mae : relance automatique).
+command -v daemon_restarts >/dev/null 2>&1 || fail "daemon_restarts() introuvable"
+got=$(daemon_restarts /usr/local/sbin/nas-health /etc/cron.d/nas-health)
 if [ -z "$got" ]; then pass; else fail "aucun démon touché : [$got]"; fi
-got=$(daemon_notice /etc/default/fan-control)
-case "$got" in *"service fan-control restart"*) pass ;; *) fail "fan-control : [$got]" ;; esac
-case "$got" in *smart*) fail "fan-control seul cite smartd : [$got]" ;; *) pass ;; esac
-got=$(daemon_notice /etc/smartd.conf)
-case "$got" in *"service smartmontools reload"*) pass ;; *) fail "smartd : [$got]" ;; esac
-got=$(daemon_notice /etc/init.d/fan-control /etc/smartd.conf | wc -l)
-if [ "$got" -eq 2 ]; then pass; else fail "deux démons : $got ligne(s)"; fi
+got=$(daemon_restarts /etc/default/fan-control)
+if [ "$got" = "service fan-control restart" ]; then pass; else fail "fan-control : [$got]"; fi
+# Script init changé (ou nouveau) : systemd doit relire ses unités générées
+# avant la relance, sinon « service » ne connaît pas encore fan-control.
+got=$(daemon_restarts /usr/local/bin/fan-control.sh /etc/init.d/fan-control /etc/default/fan-control)
+want=$(printf '%s\n%s' "systemctl daemon-reload" "service fan-control restart")
+if [ "$got" = "$want" ]; then pass; else fail "trois fichiers fan-control, une relance : [$got]"; fi
+got=$(daemon_restarts /etc/smartd.conf)
+if [ "$got" = "service smartmontools reload" ]; then pass; else fail "smartd : [$got]"; fi
+got=$(daemon_restarts /etc/init.d/fan-control /etc/smartd.conf)
+want=$(printf '%s\n%s\n%s' "systemctl daemon-reload" "service fan-control restart" "service smartmontools reload")
+if [ "$got" = "$want" ]; then pass; else fail "deux démons : [$got]"; fi
+got=$(daemon_restarts)
+if [ -z "$got" ]; then pass; else fail "sans argument : [$got]"; fi
 
 echo
 echo "deploy: $PASS assertions OK, $FAIL échec(s)"

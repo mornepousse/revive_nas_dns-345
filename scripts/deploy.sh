@@ -20,6 +20,8 @@
 # puis mv (atomique). Les entrées « once » ne remplacent jamais un fichier
 # présent. Relancé sans changement, ne crée aucune sauvegarde et ne modifie
 # aucun fichier.
+# Si un fichier de fan-control ou /etc/smartd.conf a changé, le service est
+# relancé (fan-control restart, smartmontools reload) ; un échec arrête tout.
 
 TABLE=scripts/nas/deploy.manifest
 MANIFEST_DEST=/var/lib/nas-health/manifest
@@ -95,24 +97,26 @@ push_file() {
           || { rm -f '$_pf_tmp'; exit 1; }" < "$1"
 }
 
-# daemon_notice <dest>... : avertit quand un fichier lu par un démon a changé.
-# Pas de relance automatique (décision de Mae) ; le reboot suffit aussi.
+# daemon_restarts <dest>... : imprime, une par ligne, la commande qui fait
+# relire ses fichiers au démon concerné (relance automatique, décision de Mae).
+# Une seule relance par démon, quel que soit le nombre de fichiers changés.
 # Le service de smartd s'appelle smartmontools sous Debian (voir README).
-daemon_notice() {
-    _dn_fan=0
-    _dn_smart=0
-    for _dn in "$@"; do
-        case "$_dn" in
-            /usr/local/bin/fan-control.sh|/etc/init.d/fan-control|/etc/default/fan-control) _dn_fan=1 ;;
-            /etc/smartd.conf) _dn_smart=1 ;;
+daemon_restarts() {
+    _dr_fan=0
+    _dr_smart=0
+    _dr_init=0
+    for _dr in "$@"; do
+        case "$_dr" in
+            /etc/init.d/fan-control) _dr_fan=1; _dr_init=1 ;;
+            /usr/local/bin/fan-control.sh|/etc/default/fan-control) _dr_fan=1 ;;
+            /etc/smartd.conf) _dr_smart=1 ;;
         esac
     done
-    if [ "$_dn_fan" = 1 ]; then
-        echo "fan-control : fichiers changés, relancer « service fan-control restart » (ou au reboot)"
-    fi
-    if [ "$_dn_smart" = 1 ]; then
-        echo "smartd : fichiers changés, relancer « service smartmontools reload » (ou au reboot)"
-    fi
+    # Le NAS tourne sous systemd : un script init nouveau ou modifié n'est vu
+    # qu'après regénération des unités (sinon « unité inconnue »).
+    [ "$_dr_init" = 0 ] || echo "systemctl daemon-reload"
+    [ "$_dr_fan" = 0 ] || echo "service fan-control restart"
+    [ "$_dr_smart" = 0 ] || echo "service smartmontools reload"
     return 0
 }
 
@@ -150,7 +154,16 @@ fi
 
 set -eu
 
-die() { echo "deploy: $*" >&2; exit 1; }
+# die : en plus du message, rappelle les relances que les fichiers déjà
+# installés demandent encore. Sinon une exécution interrompue les perdrait :
+# à la suivante, ces fichiers sont « identiques » et rien n'est relancé.
+die() {
+    echo "deploy: $*" >&2
+    # shellcheck disable=SC2086  # liste de chemins sans espace (read_table)
+    _die_pend=$(daemon_restarts ${CHANGED:-})
+    [ -z "$_die_pend" ] || printf 'deploy: relances à faire à la main sur le NAS :\n%s\n' "$_die_pend" >&2
+    exit 1
+}
 
 DRY=0
 NH_ARG=--force
@@ -231,7 +244,15 @@ else
 fi
 echo "$changed fichier(s) installé(s)"
 # shellcheck disable=SC2086  # liste de chemins sans espace (read_table)
-daemon_notice $CHANGED
+RESTARTS=$(daemon_restarts $CHANGED)
+# Un démon qui ne repart pas (ventilateur !) arrête le déploiement, bruyamment.
+while IFS= read -r cmd; do
+    [ -n "$cmd" ] || continue
+    echo "relance : $cmd"
+    rssh "$cmd" </dev/null || die "« $cmd » en échec sur $HOST : vérifier le service à la main"
+done <<EOF
+$RESTARTS
+EOF
 
 rssh "service nas-dashboard restart" </dev/null || die "redémarrage de nas-dashboard en échec"
 # Même verrou que la ligne cron : pas deux collectes concurrentes sur l'état.
