@@ -235,3 +235,94 @@ def eval_scrub(memo: dict, now: int, max_days: int) -> dict:
     days = (now - last) // 86400
     status = "warn" if now - last > limit else "ok"
     return make_check(status, last, f"dernier scrub il y a {days} j", now)
+
+
+# --- SMART -------------------------------------------------------------------
+
+_SMART_HEALTH = re.compile(r"SMART overall-health self-assessment test result:\s*(\S+)")
+# ID ATTRIBUTE_NAME FLAG VALUE WORST THRESH TYPE UPDATED WHEN_FAILED RAW_VALUE
+_SMART_ATTR = re.compile(r"^\s*(\d+)\s+\S+\s+0x[0-9a-fA-F]+\s+(?:\S+\s+){6}(\d+)", re.MULTILINE)
+# Attributs comparés à la ligne de base mémorisée au premier relevé.
+SMART_BASELINE_ATTRS = (5, 199)
+
+
+def parse_smartctl(text):
+    """Sortie de `smartctl -n standby -H -A`.
+
+    None si vide ; {"standby": True} si le disque dort ; sinon
+    {"standby": False, "health": "PASSED"|"FAILED"|None, "attrs": {id: raw}},
+    raw = premier entier de la colonne RAW_VALUE (« 30 (Min/Max 20/35) » -> 30).
+    """
+    if not text or not text.strip():
+        return None
+    if "Device is in STANDBY mode" in text:
+        return {"standby": True}
+    health = None
+    m = _SMART_HEALTH.search(text)
+    if m:
+        word = m.group(1).upper()
+        if word.startswith("PASSED"):
+            health = "PASSED"
+        elif word.startswith("FAILED"):
+            health = "FAILED"
+    attrs = {int(i): int(raw) for i, raw in _SMART_ATTR.findall(text)}
+    return {"standby": False, "health": health, "attrs": attrs}
+
+
+def eval_smart(parsed, baseline, prev, now: int, stale_s: int):
+    """(contrôle, nouvelle ligne de base) d'un disque.
+
+    Disque en veille : le contrôle précédent est rendu tel quel tant qu'il a
+    moins de stale_s secondes, puis unknown. Ligne de base des attributs 5 et
+    199 (clés "5", "199") fixée au premier relevé, jamais relevée ensuite.
+    """
+    if parsed is None:
+        return make_check("unknown", None, "smartctl sans sortie", now), baseline
+    if parsed.get("standby"):
+        if prev is not None and now - prev.get("checked_at", 0) <= stale_s:
+            return prev, baseline
+        return make_check("unknown", None, "en veille, aucun relevé depuis plus de "
+                          f"{stale_s // 3600} h", now), baseline
+
+    attrs = parsed["attrs"]
+    new_base = dict(baseline) if baseline else {}
+    for a in SMART_BASELINE_ATTRS:
+        if str(a) not in new_base and a in attrs:
+            new_base[str(a)] = attrs[a]
+    if not new_base and baseline is None:
+        new_base = None
+
+    temp = attrs.get(194, attrs.get(190))
+    value = {"health": parsed["health"], "temp": temp, "hours": attrs.get(9),
+             "realloc": attrs.get(5), "pending": attrs.get(197),
+             "offline_unc": attrs.get(198), "crc": attrs.get(199)}
+
+    statuses, notes = ["ok"], []
+    if parsed["health"] == "FAILED":
+        statuses.append("crit")
+        notes.append("verdict SMART FAILED")
+    elif parsed["health"] is None:
+        statuses.append("unknown")
+        notes.append("verdict SMART absent")
+    for key, label in (("pending", "secteurs en attente (197)"),
+                       ("offline_unc", "secteurs incorrigibles (198)")):
+        if value[key]:
+            statuses.append("warn")
+            notes.append(f"{label} : {value[key]}")
+    for a, key, label in ((5, "realloc", "secteurs réalloués (5)"),
+                          (199, "crc", "erreurs CRC UDMA (199)")):
+        base = (new_base or {}).get(str(a))
+        if value[key] is not None and base is not None and value[key] > base:
+            statuses.append("warn")
+            notes.append(f"{label} : {value[key]}, base {base}")
+    if not notes:
+        notes.append(f"{parsed['health']}, {temp} °C" if temp is not None else parsed["health"])
+    return make_check(worst(statuses), value, " ; ".join(notes), now), new_base
+
+
+def eval_smartd(running, now: int) -> dict:
+    if running is None:
+        return make_check("unknown", None, "état de smartd illisible", now)
+    if running:
+        return make_check("ok", True, "smartd actif", now)
+    return make_check("warn", False, "smartd arrêté", now)
