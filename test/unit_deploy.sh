@@ -159,15 +159,14 @@ got=$(daemon_restarts /usr/local/sbin/nas-health /etc/cron.d/nas-health)
 if [ -z "$got" ]; then pass; else fail "aucun démon touché : [$got]"; fi
 got=$(daemon_restarts /etc/default/fan-control)
 if [ "$got" = "service fan-control restart" ]; then pass; else fail "fan-control : [$got]"; fi
-# Script init changé (ou nouveau) : systemd doit relire ses unités générées
-# avant la relance, sinon « service » ne connaît pas encore fan-control.
+# Le NAS est sous sysvinit (pas de systemctl) : aucune commande systemd,
+# même quand le script init lui-même change.
 got=$(daemon_restarts /usr/local/bin/fan-control.sh /etc/init.d/fan-control /etc/default/fan-control)
-want=$(printf '%s\n%s' "systemctl daemon-reload" "service fan-control restart")
-if [ "$got" = "$want" ]; then pass; else fail "trois fichiers fan-control, une relance : [$got]"; fi
+if [ "$got" = "service fan-control restart" ]; then pass; else fail "trois fichiers fan-control, une relance : [$got]"; fi
 got=$(daemon_restarts /etc/smartd.conf)
 if [ "$got" = "service smartmontools reload" ]; then pass; else fail "smartd : [$got]"; fi
 got=$(daemon_restarts /etc/init.d/fan-control /etc/smartd.conf)
-want=$(printf '%s\n%s\n%s' "systemctl daemon-reload" "service fan-control restart" "service smartmontools reload")
+want=$(printf '%s\n%s' "service fan-control restart" "service smartmontools reload")
 if [ "$got" = "$want" ]; then pass; else fail "deux démons : [$got]"; fi
 got=$(daemon_restarts)
 if [ -z "$got" ]; then pass; else fail "sans argument : [$got]"; fi

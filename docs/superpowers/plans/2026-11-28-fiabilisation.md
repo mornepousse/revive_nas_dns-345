@@ -635,7 +635,7 @@ def test_banner_unknown_state_says_why(self):  # état absent -> "état du colle
 
 > **Reports de la revue du Lot 5 (2026-11-28)** — non bloquants :
 > - `deploy.sh` : `flock` sans délai devant `nas-health` (prévoir `flock -w 300`) ; un `.deploy-tmp` peut rester en cas d'échec de `chmod`/`mv` (déploiement à mi-chemin, signalé par `drift`) ; pas de test du cœur d'écriture (faux `ssh` local sous un `DEPLOY_ROOT`).
-> - `deploy.sh` : seule une alerte est affichée quand des fichiers de `fan-control` ou de `smartd` changent ; ~~relance automatique à trancher~~ → **Mae a choisi la relance automatique** (2026-11-28) : `daemon_restarts` (testée), `systemctl daemon-reload` si le script init change, relances restantes rappelées par `die`.
+> - `deploy.sh` : seule une alerte est affichée quand des fichiers de `fan-control` ou de `smartd` changent ; ~~relance automatique à trancher~~ → **Mae a choisi la relance automatique** (2026-11-28) : `daemon_restarts` (testée), relances restantes rappelées par `die`. Le NAS est sous sysvinit (vérifié : PID 1 `init`, pas de `systemctl`) ; `test/run_tests.sh` section 6 appelle encore `systemctl` → à corriger.
 > - `backup-rootfs.sh` : `nice`/`ionice` portent sur `gzip` seul, pas sur `tar` (lettre du plan) ; `du -sh` en locale française donne `1,2G`, refusé par `parse_human_size` (sans effet sous cron).
 > - `unit_repliquer.sh` : chemins « aucun instantané » et `REMOTE` vide non testés.
 

@@ -104,17 +104,14 @@ push_file() {
 daemon_restarts() {
     _dr_fan=0
     _dr_smart=0
-    _dr_init=0
+    # Le NAS est sous sysvinit (pas de systemctl) : « service » lance le
+    # script init directement, rien à recharger avant.
     for _dr in "$@"; do
         case "$_dr" in
-            /etc/init.d/fan-control) _dr_fan=1; _dr_init=1 ;;
-            /usr/local/bin/fan-control.sh|/etc/default/fan-control) _dr_fan=1 ;;
+            /usr/local/bin/fan-control.sh|/etc/init.d/fan-control|/etc/default/fan-control) _dr_fan=1 ;;
             /etc/smartd.conf) _dr_smart=1 ;;
         esac
     done
-    # Le NAS tourne sous systemd : un script init nouveau ou modifié n'est vu
-    # qu'après regénération des unités (sinon « unité inconnue »).
-    [ "$_dr_init" = 0 ] || echo "systemctl daemon-reload"
     [ "$_dr_fan" = 0 ] || echo "service fan-control restart"
     [ "$_dr_smart" = 0 ] || echo "service smartmontools reload"
     return 0
