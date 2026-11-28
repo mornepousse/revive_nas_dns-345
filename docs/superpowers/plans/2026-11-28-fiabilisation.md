@@ -135,12 +135,12 @@ Forme de `state.json` :
 `value` de `space.<mount>` : `{"pct": int, "total": int, "avail": int}` (octets).
 
 Lancement des tests Python : `test/unit_python.sh` (Tâche 1) exécute
-`TZ=UTC python3 -B -m unittest discover -s test -p 'test_*.py' -t .`. Chaque fichier
+`TZ=UTC python3 -B -m unittest discover -s test -p 'test_*.py'` (sans `-t .` : `test/` n'a pas de `__init__.py`). Chaque fichier
 de test ajoute `scripts/` à `sys.path` pour importer le module.
 
 ---
 
-- [ ] Lot 1 : bloc C et portes de test
+- [x] Lot 1 : bloc C et portes de test
 
 ### Tâche 1 : Tests de niveau 1 de `patch_uboot.py` (image synthétique)
 
@@ -152,7 +152,7 @@ de test ajoute `scripts/` à `sys.path` pour importer le module.
 - Consumes : `patch_uboot.calculate_data_checksum`, `patch_uboot.patch`, constantes `RECOVERY_BOOTCMD_OFFSET`, `RECOVERY_BOOTCMD_MAXLEN`, `DATA_CHECKSUM_OFFSET`, `ORIGINAL_BOOTCMD`, `DEFAULT_BOOTCMD`.
 - Produces : `test/unit_python.sh`, lanceur de tous les `test/test_*.py`, utilisé par les tâches suivantes.
 
-- [ ] **Étape 1 : écrire `test/unit_python.sh`** — `#!/bin/sh`, `cd` à la racine, `TZ=UTC exec python3 -B -m unittest discover -s test -p 'test_*.py' -t .` ; la dernière ligne de sortie (`OK`, `OK (skipped=N)`) est celle qu'affiche la porte 6.
+- [ ] **Étape 1 : écrire `test/unit_python.sh`** — `#!/bin/sh`, `cd` à la racine, `TZ=UTC exec python3 -B -m unittest discover -s test -p 'test_*.py'` (sans `-t .` : `test/` n'a pas de `__init__.py`) ; la dernière ligne de sortie (`OK`, `OK (skipped=N)`) est celle qu'affiche la porte 6.
 
 - [ ] **Étape 2 : écrire `test/test_patch_uboot.py`**
 
