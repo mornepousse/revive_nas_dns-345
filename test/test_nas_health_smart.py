@@ -149,5 +149,77 @@ class TestEval(unittest.TestCase):
         self.assertEqual(eval_smartd(None, NOW)["status"], "unknown")
 
 
+def without_attr_table(text):
+    """Sortie sans aucune ligne d'attribut (verdict seul)."""
+    return "\n".join(l for l in text.splitlines() if not re.match(r"^\s*\d+\s+\S+\s+0x", l))
+
+
+class TestReviewFixes(unittest.TestCase):
+    # I3 : table d'attributs absente
+    def test_attr_table_absent_unknown(self):
+        chk, base = eval_smart(parse_smartctl(without_attr_table(SDA)), None, None, NOW, STALE)
+        self.assertEqual(chk["status"], "unknown")
+        self.assertIn("table d'attributs SMART absente", chk["detail"])
+        self.assertIsNone(base)
+
+    def test_single_attr_missing_null_ok(self):
+        text = "\n".join(l for l in SDA.splitlines() if not l.startswith("198 "))
+        chk, _ = eval_smart(parse_smartctl(text), None, None, NOW, STALE)
+        self.assertEqual(chk["status"], "ok")
+        self.assertIsNone(chk["value"]["offline_unc"])
+
+    # I4 : SLEEP traité comme la veille
+    def test_sleep_is_standby(self):
+        self.assertEqual(parse_smartctl("smartctl 7.3\nDevice is in SLEEP mode, exit(2)\n"),
+                         {"standby": True})
+
+    def test_standby_y_is_standby(self):
+        self.assertEqual(parse_smartctl("Device is in STANDBY_Y mode, exit(2)\n"), {"standby": True})
+
+    # I5 : valeur sous la ligne de base
+    def test_below_baseline_warn(self):
+        base = {"5": 4, "199": 0}
+        chk, new = eval_smart(parse_smartctl(SDA), base, None, NOW, STALE)
+        self.assertEqual(chk["status"], "warn")
+        self.assertIn("valeur sous la ligne de base (disque remplacé ?) : "
+                      "lancer nas-health --rebaseline-smart", chk["detail"])
+        self.assertEqual(new, {"5": 4, "199": 0})
+
+    # I7 : prev et base mal typés
+    def test_prev_checked_at_bad_type_ignored(self):
+        prev = {"status": "ok", "value": None, "detail": "", "checked_at": "123"}
+        chk, _ = eval_smart({"standby": True}, None, prev, NOW, STALE)
+        self.assertEqual(chk["status"], "unknown")
+
+    def test_prev_not_dict_ignored(self):
+        chk, _ = eval_smart({"standby": True}, None, "x", NOW, STALE)
+        self.assertEqual(chk["status"], "unknown")
+
+    def test_baseline_bad_value_treated_as_absent(self):
+        chk, new = eval_smart(parse_smartctl(SDA), {"5": "0", "199": None}, None, NOW, STALE)
+        self.assertEqual(chk["status"], "ok")
+        self.assertEqual(new, {"5": 0, "199": 0})
+
+    def test_baseline_not_dict_treated_as_absent(self):
+        chk, new = eval_smart(parse_smartctl(SDA), ["x"], None, NOW, STALE)
+        self.assertEqual(chk["status"], "ok")
+        self.assertEqual(new, {"5": 0, "199": 0})
+
+    # M5 : prev dans le futur -> périmé
+    def test_prev_in_future_is_stale(self):
+        prev, _ = eval_smart(parse_smartctl(SDA), None, None, NOW + 61, STALE)
+        chk, _ = eval_smart({"standby": True}, None, prev, NOW, STALE)
+        self.assertEqual(chk["status"], "unknown")
+        self.assertEqual(chk["checked_at"], NOW)
+
+    # Frontière : « au-delà de 24 h » -> 24 h pile reste valide
+    def test_standby_exactly_24h_reuses_prev(self):
+        prev, _ = eval_smart(parse_smartctl(SDA), None, None, NOW - 24 * HOUR, STALE)
+        chk, _ = eval_smart({"standby": True}, None, prev, NOW, STALE)
+        self.assertEqual(chk, prev)
+        prev, _ = eval_smart(parse_smartctl(SDA), None, None, NOW - 24 * HOUR - 1, STALE)
+        self.assertEqual(eval_smart({"standby": True}, None, prev, NOW, STALE)[0]["status"], "unknown")
+
+
 if __name__ == "__main__":
     unittest.main()

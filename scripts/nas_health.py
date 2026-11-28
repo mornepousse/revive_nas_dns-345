@@ -285,6 +285,9 @@ _SMART_HEALTH = re.compile(r"SMART overall-health self-assessment test result:\s
 _SMART_ATTR = re.compile(r"^\s*(\d+)\s+\S+\s+0x[0-9a-fA-F]+\s+(?:\S+\s+){6}(\d+)", re.MULTILINE)
 # Attributs comparés à la ligne de base mémorisée au premier relevé.
 SMART_BASELINE_ATTRS = (5, 199)
+_SMART_STANDBY = re.compile(r"Device is in (SLEEP|STANDBY\w*) mode")
+REBASELINE_HINT = ("valeur sous la ligne de base (disque remplacé ?) : "
+                   "lancer nas-health --rebaseline-smart")
 
 
 def parse_smartctl(text):
@@ -296,7 +299,7 @@ def parse_smartctl(text):
     """
     if not text or not text.strip():
         return None
-    if "Device is in STANDBY mode" in text:
+    if _SMART_STANDBY.search(text):
         return {"standby": True}
     health = None
     m = _SMART_HEALTH.search(text)
@@ -314,37 +317,48 @@ def eval_smart(parsed, baseline, prev, now: int, stale_s: int):
     """(contrôle, nouvelle ligne de base) d'un disque.
 
     Disque en veille : le contrôle précédent est rendu tel quel tant qu'il a
-    moins de stale_s secondes, puis unknown. Ligne de base des attributs 5 et
-    199 (clés "5", "199") fixée au premier relevé, jamais relevée ensuite.
+    au plus stale_s secondes (un checked_at non entier ou dans le futur le
+    rend périmé), puis unknown. Ligne de base des attributs 5 et 199 (clés
+    "5", "199") fixée au premier relevé, jamais modifiée ensuite ; une valeur
+    de base non entière est traitée comme absente.
     """
     if parsed is None:
         return make_check("unknown", None, "smartctl sans sortie", now), baseline
     if parsed.get("standby"):
-        if prev is not None and now - prev.get("checked_at", 0) <= stale_s:
+        checked = prev.get("checked_at") if isinstance(prev, dict) else None
+        if _past_epoch(checked, now) is not None and now - checked <= stale_s:
             return prev, baseline
         return make_check("unknown", None, "en veille, aucun relevé depuis plus de "
                           f"{stale_s // 3600} h", now), baseline
 
     attrs = parsed["attrs"]
-    new_base = dict(baseline) if baseline else {}
-    for a in SMART_BASELINE_ATTRS:
-        if str(a) not in new_base and a in attrs:
-            new_base[str(a)] = attrs[a]
-    if not new_base and baseline is None:
-        new_base = None
-
     temp = attrs.get(194, attrs.get(190))
     value = {"health": parsed["health"], "temp": temp, "hours": attrs.get(9),
              "realloc": attrs.get(5), "pending": attrs.get(197),
              "offline_unc": attrs.get(198), "crc": attrs.get(199)}
 
-    statuses, notes = ["ok"], []
+    statuses, notes = [], []
     if parsed["health"] == "FAILED":
         statuses.append("crit")
         notes.append("verdict SMART FAILED")
     elif parsed["health"] is None:
         statuses.append("unknown")
         notes.append("verdict SMART absent")
+    else:
+        statuses.append("ok")
+    if not attrs:
+        statuses.append("unknown")
+        notes.append("table d'attributs SMART absente")
+        return make_check(worst(statuses), value, " ; ".join(notes), now), baseline
+
+    old = baseline if isinstance(baseline, dict) else {}
+    new_base = {k: v for k, v in old.items() if _is_epoch(v)}
+    for a in SMART_BASELINE_ATTRS:
+        if str(a) not in new_base and a in attrs:
+            new_base[str(a)] = attrs[a]
+    if not new_base and baseline is None:
+        new_base = None
+
     for key, label in (("pending", "secteurs en attente (197)"),
                        ("offline_unc", "secteurs incorrigibles (198)")):
         if value[key]:
@@ -353,9 +367,14 @@ def eval_smart(parsed, baseline, prev, now: int, stale_s: int):
     for a, key, label in ((5, "realloc", "secteurs réalloués (5)"),
                           (199, "crc", "erreurs CRC UDMA (199)")):
         base = (new_base or {}).get(str(a))
-        if value[key] is not None and base is not None and value[key] > base:
+        if value[key] is None or base is None:
+            continue
+        if value[key] > base:
             statuses.append("warn")
             notes.append(f"{label} : {value[key]}, base {base}")
+        elif value[key] < base:
+            statuses.append("warn")
+            notes.append(f"{label} : {value[key]} < base {base}, {REBASELINE_HINT}")
     if not notes:
         notes.append(f"{parsed['health']}, {temp} °C" if temp is not None else parsed["health"])
     return make_check(worst(statuses), value, " ; ".join(notes), now), new_base
