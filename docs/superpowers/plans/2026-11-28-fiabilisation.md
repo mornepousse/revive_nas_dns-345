@@ -410,7 +410,7 @@ def test_notify(self):             # 'DISCORD_WEBHOOK="https://x"' -> ok ; 'DISC
 
 ---
 
-- [ ] Lot 3 : collecteur, deuxième moitié et exécution
+- [x] Lot 3 : collecteur, deuxième moitié et exécution
 
 > **Reports de la revue du Lot 2 (2026-11-28)** — à intégrer :
 > - **T10, `Probes.smartctl`** : code retour bitmask. Passer le texte si rc vaut 2 (veille) ou ne porte que les bits 3 à 7 ; `None` si bit 0 ou 1, ou timeout. Même règle « `None` sur timeout ou rc ≠ 0 » pour `tune2fs`, mdstat, mounts (une sortie tronquée ne doit jamais atteindre les fonctions pures).
@@ -555,6 +555,11 @@ et `scripts/nas/nas-health.default` : chaque clé de `DEFAULTS` en commentaire a
 ---
 
 - [ ] Lot 4 : API, page et documentation de la santé
+
+> **Reports de la revue du Lot 3 (2026-11-28)** — à intégrer :
+> - **T11/T12** : `replication.pugin.value.days_to_full` peut valoir `null` (pente ≤ 0, JSON strict sans `inf`) ; un contrôle `freshness` sans suffixe existe quand `/srv/data` n'est pas monté ou que `top_dirs` échoue.
+> - **T13** : documenter `lost+found` et les dossiers cachés exclus de la fraîcheur, le verrou `flock -n /run/nas-health.lock` du cron, la ligne de `nas-health.log` écrite seulement au changement de statut global, et qu'un `unknown` n'est jamais réutilisé comme contrôle coûteux.
+> - Écarté : un disque en veille relance `smartctl -n standby` toutes les 5 min (sans réveil).
 
 ### Tâche 11 : `/api/status` sert l'état du collecteur
 
