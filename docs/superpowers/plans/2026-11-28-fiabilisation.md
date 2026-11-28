@@ -627,11 +627,17 @@ def test_banner_unknown_state_says_why(self):  # état absent -> "état du colle
 
 ---
 
-- [ ] Lot 5 : pouvoir reconstruire (sauvegarde rootfs, import, déploiement) et mise en service
+- [ ] Lot 5 : pouvoir reconstruire (sauvegarde rootfs, import, déploiement) et mise en service — Tâches 14-17 faites et revues ; Tâche 18 en attente du feu vert de Mae
 
 > **Reports de la revue du Lot 4 (2026-11-28)** :
 > - **Décision de Mae** : `legacy_smart` ne sert plus `temp` d'un relevé de plus de `SMART_TEMP_MAX_AGE = 4500` s (75 min), daté du futur ou mal typé ; un disque en veille a donc une température vide.
 > - **`ha-monitoring.yaml`** (non suivi) : `temp ""` donne 0 °C via `| int` ; ajouter un `default`/`availability_template` — à proposer à Mae, fichier hors dépôt.
+
+> **Reports de la revue du Lot 5 (2026-11-28)** — non bloquants :
+> - `deploy.sh` : `flock` sans délai devant `nas-health` (prévoir `flock -w 300`) ; un `.deploy-tmp` peut rester en cas d'échec de `chmod`/`mv` (déploiement à mi-chemin, signalé par `drift`) ; pas de test du cœur d'écriture (faux `ssh` local sous un `DEPLOY_ROOT`).
+> - `deploy.sh` : seule une alerte est affichée quand des fichiers de `fan-control` ou de `smartd` changent ; **relance automatique des services à trancher par Mae**.
+> - `backup-rootfs.sh` : `nice`/`ionice` portent sur `gzip` seul, pas sur `tar` (lettre du plan) ; `du -sh` en locale française donne `1,2G`, refusé par `parse_human_size` (sans effet sous cron).
+> - `unit_repliquer.sh` : chemins « aucun instantané » et `REMOTE` vide non testés.
 
 ### Tâche 14 : `backup-rootfs.sh` réécrit
 
@@ -646,16 +652,16 @@ def test_banner_unknown_state_says_why(self):  # état absent -> "état du colle
 
 Comportement (bash, `set -euo pipefail`) : verrou `flock -n` ; refuse (ligne `ECHEC`, sortie 1) si `/dev/md0` n'est pas monté sur `/srv/data` ; `DEST=/srv/data/.nas-rootfs`, créé puis **à chaque passage** `chown root:root` + `chmod 0700` ; archive `rootfs-YYYYmmdd-HHMMSS.tar.gz` écrite en `.partial` puis renommée ; `tar --one-file-system --numeric-owner --xattrs --acls -cpf - --exclude=./swapfile --exclude='./tmp/*' --exclude='./var/tmp/*' --exclude='./mnt/*' --exclude='./var/cache/apt/archives/*.deb' -C / . | nice -n 19 ionice -c3 gzip -1` (code 1 de tar = « fichier modifié pendant la lecture » toléré, ≥ 2 = échec) ; `gzip -t` sur le résultat ; 4 archives conservées ; en cas d'échec, `.partial` supprimé. Pas de notification (spec 2). Cron : `30 3 * * 3 root /usr/local/sbin/backup-rootfs.sh >> /var/log/backup-rootfs.log 2>&1` (mercredi, loin du scrub du 1er dimanche et de la réplication de 5 h 30).
 
-- [ ] **Étape 1 : écrire `test/unit_backup_rootfs.sh`** (`#!/bin/sh`, compteurs `PASS`/`FAIL` comme `unit_fan_control.sh`, fonctions appelées via `bash -c 'BACKUP_ROOTFS_LIB=1 . scripts/nas/backup-rootfs.sh; …'`, fichiers dans `mktemp -d`) :
+- [x] **Étape 1 : écrire `test/unit_backup_rootfs.sh`** (`#!/bin/sh`, compteurs `PASS`/`FAIL` comme `unit_fan_control.sh`, fonctions appelées via `bash -c 'BACKUP_ROOTFS_LIB=1 . scripts/nas/backup-rootfs.sh; …'`, fichiers dans `mktemp -d`) :
   - `test_dest_not_on_md0_refused` : mounts sans `/dev/md0 /srv/data` → code ≠ 0 ;
   - mounts avec `/dev/md0 /srv/data ext4 rw 0 0` → code 0 ; `/dev/sdd1 /srv/data …` → ≠ 0 (le piège de l'ancien script) ;
   - 6 archives `rootfs-2026110{1..6}-033000.tar.gz` + un fichier `notes.txt` → `archives_to_prune dir 4` imprime exactement les deux plus anciennes, jamais `notes.txt` ;
   - 3 archives → n'imprime rien ;
   - `log_line OK "rootfs-x.tar.gz 1.2G"` correspond à `^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]{8} OK rootfs-x.tar.gz 1.2G$` ;
   - contrat : la sortie de `log_line OK …` passée à `python3 -B -c 'import sys; sys.path.insert(0,"scripts"); import nas_health; print(nas_health.parse_rootfs_log(sys.stdin.read()))'` n'est pas `None`.
-- [ ] **Étape 2 : lancer** `sh test/unit_backup_rootfs.sh` → FAIL (script absent).
-- [ ] **Étape 3 : écrire le script et le cron.** **Étape 4 : lancer** → vert ; `bash test/host_checks.sh --strict` → vert.
-- [ ] **Étape 5 : commit** `feat(nas): backup-rootfs réécrit (destination vérifiée sur md0, 0700, 4 archives)`.
+- [x] **Étape 2 : lancer** `sh test/unit_backup_rootfs.sh` → FAIL (script absent).
+- [x] **Étape 3 : écrire le script et le cron.** **Étape 4 : lancer** → vert ; `bash test/host_checks.sh --strict` → vert.
+- [x] **Étape 5 : commit** `feat(nas): backup-rootfs réécrit (destination vérifiée sur md0, 0700, 4 archives)`.
 
 ### Tâche 15 : Import de `notify.sh`, `repliquer-pugin` et de son cron
 
@@ -667,12 +673,12 @@ Comportement (bash, `set -euo pipefail`) : verrou `flock -n` ; refuse (ligne `EC
 - Consumes : `nas_health.parse_replication_log` (contrat).
 - Produces : config non suivie lue par `repliquer-pugin` : `$CONF/remote` contenant `REMOTE=<compte>@<hôte>:` (sur le NAS : `REMOTE=replication@pugin.ovh:`).
 
-- [ ] **Étape 1 : récupérer les originaux** (`scp root@192.168.1.27:/usr/local/bin/notify.sh …`, idem `/usr/local/sbin/repliquer-pugin`, `/etc/cron.d/repliquer-pugin`) dans un répertoire du scratchpad ; `diff` après nettoyage pour que la revue voie l'écart.
-- [ ] **Étape 2 : écrire `test/unit_repliquer.sh`** — `PATH` préfixé d'un répertoire temporaire contenant un faux `rsync` (crée `$DEST/config` non vide et `$DEST/snapshots/a`, `b`) ; lance `REPLICATION_CONF=$tmp/conf REPLICATION_DEST=$tmp/dest NOTIFY=/bin/true sh scripts/nas/repliquer-pugin` avec `$tmp/conf/remote` = `REMOTE=user@example.invalid:` ; vérifie : code 0 ; la dernière ligne donne une entrée via `parse_replication_log` avec 2 instantanés. Cas d'échec : sans fichier `remote` → code ≠ 0, ligne contenant `ECHEC`, aucune ligne de succès ; faux `rsync` qui ne crée rien → `ECHEC … config absent`.
-- [ ] **Étape 3 : lancer** → FAIL.
-- [ ] **Étape 4 : écrire les fichiers.** `repliquer-pugin` : `DEST="${REPLICATION_DEST:-/srv/data/pugin/restic-depot}"`, `CONF="${REPLICATION_CONF:-/etc/restic-replication}"`, `NOTIFY="${NOTIFY:-/usr/local/bin/notify.sh}"` ; `. "$CONF/remote"` après test de lisibilité (sinon `echec "config $CONF/remote absente"`) ; `rsync … "$REMOTE" "$DEST/"`. **Ligne de succès identique, octet pour octet.** Commentaires d'origine conservés. `notify.sh` : copie conforme. Cron : copie conforme (le commentaire `Ecrit par nas-replication-install.sh` devient `Source : scripts/nas/repliquer-pugin.cron du dépôt`).
-- [ ] **Étape 5 : lancer** `sh test/unit_repliquer.sh` → vert ; `bash test/host_checks.sh && bash test/host_checks.sh --strict` → vert (porte 8 incluse).
-- [ ] **Étape 6 : commit** `feat(nas): importe notify.sh et repliquer-pugin (cible distante en config non suivie)`.
+- [x] **Étape 1 : récupérer les originaux** (`scp root@192.168.1.27:/usr/local/bin/notify.sh …`, idem `/usr/local/sbin/repliquer-pugin`, `/etc/cron.d/repliquer-pugin`) dans un répertoire du scratchpad ; `diff` après nettoyage pour que la revue voie l'écart.
+- [x] **Étape 2 : écrire `test/unit_repliquer.sh`** — `PATH` préfixé d'un répertoire temporaire contenant un faux `rsync` (crée `$DEST/config` non vide et `$DEST/snapshots/a`, `b`) ; lance `REPLICATION_CONF=$tmp/conf REPLICATION_DEST=$tmp/dest NOTIFY=/bin/true sh scripts/nas/repliquer-pugin` avec `$tmp/conf/remote` = `REMOTE=user@example.invalid:` ; vérifie : code 0 ; la dernière ligne donne une entrée via `parse_replication_log` avec 2 instantanés. Cas d'échec : sans fichier `remote` → code ≠ 0, ligne contenant `ECHEC`, aucune ligne de succès ; faux `rsync` qui ne crée rien → `ECHEC … config absent`.
+- [x] **Étape 3 : lancer** → FAIL.
+- [x] **Étape 4 : écrire les fichiers.** `repliquer-pugin` : `DEST="${REPLICATION_DEST:-/srv/data/pugin/restic-depot}"`, `CONF="${REPLICATION_CONF:-/etc/restic-replication}"`, `NOTIFY="${NOTIFY:-/usr/local/bin/notify.sh}"` ; `. "$CONF/remote"` après test de lisibilité (sinon `echec "config $CONF/remote absente"`) ; `rsync … "$REMOTE" "$DEST/"`. **Ligne de succès identique, octet pour octet.** Commentaires d'origine conservés. `notify.sh` : copie conforme. Cron : copie conforme (le commentaire `Ecrit par nas-replication-install.sh` devient `Source : scripts/nas/repliquer-pugin.cron du dépôt`).
+- [x] **Étape 5 : lancer** `sh test/unit_repliquer.sh` → vert ; `bash test/host_checks.sh && bash test/host_checks.sh --strict` → vert (porte 8 incluse).
+- [x] **Étape 6 : commit** `feat(nas): importe notify.sh et repliquer-pugin (cible distante en config non suivie)`.
 
 ### Tâche 16 : `scripts/deploy.sh` et sa table
 
@@ -709,22 +715,22 @@ Usage : `sh scripts/deploy.sh [--dry-run] [--rebaseline-smart] [user@host]` (dé
 - Sinon : répertoire `/root/backup-deploy/<YYYYmmdd-HHMMSS>/` où l'on copie chaque destination qui **diffère** avant de la remplacer ; copie en `dest.deploy-tmp` puis `chmod` + `mv` (atomique) ; entrées `once` sautées si présentes ; `mkdir -p /var/lib/nas-health` ; manifeste écrit ; `service nas-dashboard restart` ; `nas-health --force` (ou `--rebaseline-smart`) ; affiche `health.status` lu sur `/api/status`.
 - Relancé sans changement : aucune sauvegarde créée, aucun fichier modifié (idempotent).
 
-- [ ] **Étape 1 : écrire `test/unit_deploy.sh`** :
+- [x] **Étape 1 : écrire `test/unit_deploy.sh`** :
   - chaque `src` de la table est suivi par git (`git ls-files --error-unmatch`) ; destinations uniques ; modes dans `{0644,0755}` ;
   - `read_table` ignore commentaires et lignes vides, rejette (code ≠ 0) une ligne à 2 colonnes ;
   - `build_manifest` : 1ʳᵉ ligne `commit <40 hex>`, 2ᵉ `dirty 0|1`, une ligne par entrée non `once`, sha256 égal à `sha256sum` du fichier local ;
   - contrat : `parse_manifest` sur cette sortie n'est pas `None` et liste `/usr/local/sbin/nas-health`, pas `/etc/default/nas-health`.
-- [ ] **Étape 2 : lancer** → FAIL. **Étape 3 : écrire `deploy.sh` et la table.** **Étape 4 : lancer** → vert ; `bash test/host_checks.sh && bash test/host_checks.sh --strict` → vert.
-- [ ] **Étape 5 : `sh scripts/deploy.sh --dry-run`** contre le NAS (lecture seule) : attendu, aucune différence sur `fan-control.*`, `smartd.conf` (identiques d'après la spec) ; `notify.sh` identique ; `repliquer-pugin` et son cron montrent seulement les écarts voulus ; le préalable `remote` échoue tant que le fichier n'existe pas → c'est attendu, le noter.
-- [ ] **Étape 6 : commit** `feat(deploy): deploy.sh idempotent, dry-run, manifeste`.
+- [x] **Étape 2 : lancer** → FAIL. **Étape 3 : écrire `deploy.sh` et la table.** **Étape 4 : lancer** → vert ; `bash test/host_checks.sh && bash test/host_checks.sh --strict` → vert.
+- [x] **Étape 5 : `sh scripts/deploy.sh --dry-run`** contre le NAS (lecture seule) : attendu, aucune différence sur `fan-control.*`, `smartd.conf` (identiques d'après la spec) ; `notify.sh` identique ; `repliquer-pugin` et son cron montrent seulement les écarts voulus ; le préalable `remote` échoue tant que le fichier n'existe pas → c'est attendu, le noter.
+- [x] **Étape 6 : commit** `feat(deploy): deploy.sh idempotent, dry-run, manifeste`.
 
 ### Tâche 17 : README « Restaurer le rootfs » et scripts hors dépôt
 
 **Files :**
 - Modify : `README.md`
 
-- [ ] **Étape 1 : rédiger « Restaurer le rootfs depuis une archive »** : démarrer sur une clé USB ou un autre disque (NAS ou PC), assembler `md0` en lecture seule (`mdadm --assemble --readonly /dev/md0 …`), monter, choisir l'archive dans `/srv/data/.nas-rootfs/`, `mkfs.ext3` de la partition cible, `tar --numeric-owner --xattrs --acls -xpzf … -C /mnt/cible`, recréer `/swapfile` (`dd`, `mkswap`), vérifier `/etc/fstab` (UUID de la nouvelle partition), recréer les répertoires exclus (`/tmp` en 1777, `/mnt`), redémarrer. Plus : déploiement (`scripts/deploy.sh`, `--dry-run`, préalable `/etc/restic-replication/remote`) et une ligne sur `/root/transfert.sh`, non importé (copie ponctuelle, contient une adresse et un compte distants).
-- [ ] **Étape 2 :** `bash test/host_checks.sh` → porte 5 verte. **Commit** `docs: restauration du rootfs et déploiement`.
+- [x] **Étape 1 : rédiger « Restaurer le rootfs depuis une archive »** : démarrer sur une clé USB ou un autre disque (NAS ou PC), assembler `md0` en lecture seule (`mdadm --assemble --readonly /dev/md0 …`), monter, choisir l'archive dans `/srv/data/.nas-rootfs/`, `mkfs.ext3` de la partition cible, `tar --numeric-owner --xattrs --acls -xpzf … -C /mnt/cible`, recréer `/swapfile` (`dd`, `mkswap`), vérifier `/etc/fstab` (UUID de la nouvelle partition), recréer les répertoires exclus (`/tmp` en 1777, `/mnt`), redémarrer. Plus : déploiement (`scripts/deploy.sh`, `--dry-run`, préalable `/etc/restic-replication/remote`) et une ligne sur `/root/transfert.sh`, non importé (copie ponctuelle, contient une adresse et un compte distants).
+- [x] **Étape 2 :** `bash test/host_checks.sh` → porte 5 verte. **Commit** `docs: restauration du rootfs et déploiement`.
 
 ### Tâche 18 : Mise en service sur le NAS (avec le feu vert de Mae à chaque étape)
 
