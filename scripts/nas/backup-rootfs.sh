@@ -19,9 +19,10 @@ LOCK="/run/backup-rootfs.lock"
 
 # 0 si <device> est monté sur <mountpoint> d'après <mounts_file> (format
 # /proc/mounts). L'ancien script ne vérifiait rien : un disque USB monté sur
-# /srv/data recevait les archives à la place du RAID.
+# /srv/data recevait les archives à la place du RAID. Seule la dernière ligne
+# du point de montage compte : un montage empilé masque ceux d'en dessous.
 dest_on_md0() {
-    awk -v mp="$2" -v dev="$3" '$1 == dev && $2 == mp { found = 1 } END { exit !found }' "$1"
+    awk -v mp="$2" -v dev="$3" '$2 == mp { d = $1 } END { exit d != dev }' "$1"
 }
 
 # Imprime, une par ligne, les archives rootfs-*.tar.gz de <dir> à supprimer :
@@ -61,21 +62,25 @@ echec() {
     exit 1
 }
 
-exec 9>"$LOCK"
+exec 9>"$LOCK" || echec "verrou $LOCK impossible à ouvrir"
 flock -n 9 || echec "une sauvegarde est déjà en cours ($LOCK)"
 
 dest_on_md0 /proc/mounts "$RAID_MNT" "$RAID_DEV" \
     || echec "$RAID_DEV n'est pas monté sur $RAID_MNT, sauvegarde refusée"
 
-mkdir -p "$DEST"
+mkdir -p "$DEST" || echec "création de $DEST impossible"
 # À chaque passage : l'archive contient /etc/shadow et les clés SSH.
-chown root:root "$DEST"
-chmod 0700 "$DEST"
+chown root:root "$DEST" || echec "chown de $DEST impossible"
+chmod 0700 "$DEST" || echec "chmod de $DEST impossible"
+# Restes d'un passage tué (coupure, kill -9) : le verrou garantit qu'aucun
+# autre passage n'est en train de les écrire.
+rm -f "$DEST"/rootfs-*.tar.gz.partial
 
 NAME="rootfs-$(date +%Y%m%d-%H%M%S).tar.gz"
 PARTIAL="$DEST/$NAME.partial"
 # Supprimé en cas d'échec ; après le renommage il n'existe plus.
 trap 'rm -f "$PARTIAL"' EXIT
+trap 'echec "interrompu"' INT TERM HUP
 
 set +e
 tar --one-file-system --numeric-owner --xattrs --acls -cpf - \

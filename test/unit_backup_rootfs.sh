@@ -51,6 +51,17 @@ if lib 'dest_on_md0 "$2" /srv/data /dev/md0' "$TMP/mounts_sub"; then
     fail "md0 monté sur un autre point accepté"
 else pass; fi
 
+# Montages empilés : seul le dernier montage sur /srv/data est visible.
+printf '%s\n' "/dev/md0 /srv/data ext4 rw 0 0" "/dev/sdd1 /srv/data ext4 rw 0 0" > "$TMP/mounts_stack"
+if lib 'dest_on_md0 "$2" /srv/data /dev/md0' "$TMP/mounts_stack"; then
+    fail "md0 recouvert par /dev/sdd1 sur /srv/data accepté"
+else pass; fi
+
+printf '%s\n' "/dev/sdd1 /srv/data ext4 rw 0 0" "/dev/md0 /srv/data ext4 rw 0 0" > "$TMP/mounts_stack2"
+if lib 'dest_on_md0 "$2" /srv/data /dev/md0' "$TMP/mounts_stack2"; then
+    pass
+else fail "md0 monté par-dessus /dev/sdd1 refusé"; fi
+
 echo "--- 2. archives_to_prune ---"
 mkdir "$TMP/six" "$TMP/three"
 for d in 1 2 3 4 5 6; do : > "$TMP/six/rootfs-2026110$d-033000.tar.gz"; done
@@ -59,6 +70,22 @@ got=$(lib 'archives_to_prune "$2" 4' "$TMP/six")
 want=$(printf '%s\n' "$TMP/six/rootfs-20261101-033000.tar.gz" "$TMP/six/rootfs-20261102-033000.tar.gz")
 if [ "$got" = "$want" ]; then pass; else fail "6 archives, garder 4 : obtenu [$got], attendu [$want]"; fi
 case "$got" in *notes.txt*) fail "notes.txt proposé à la suppression" ;; *) pass ;; esac
+
+# mtimes inversés (la plus ancienne par le nom est la plus récente sur
+# disque) et un .partial : le tri reste sur le nom, le .partial jamais listé.
+mkdir "$TMP/mtime"
+i=6
+for d in 1 2 3 4 5 6; do
+    f="$TMP/mtime/rootfs-2026110$d-033000.tar.gz"
+    : > "$f"
+    touch -d "2026-11-2$i 03:30:00" "$f"
+    i=$((i - 1))
+done
+: > "$TMP/mtime/rootfs-20261100-033000.tar.gz.partial"
+got=$(lib 'archives_to_prune "$2" 4' "$TMP/mtime")
+want=$(printf '%s\n' "$TMP/mtime/rootfs-20261101-033000.tar.gz" "$TMP/mtime/rootfs-20261102-033000.tar.gz")
+if [ "$got" = "$want" ]; then pass; else fail "mtimes inversés : obtenu [$got], attendu [$want]"; fi
+case "$got" in *.partial*) fail ".partial proposé à la suppression" ;; *) pass ;; esac
 
 for d in 1 2 3; do : > "$TMP/three/rootfs-2026110$d-033000.tar.gz"; done
 got=$(lib 'archives_to_prune "$2" 4' "$TMP/three")
