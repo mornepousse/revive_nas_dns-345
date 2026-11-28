@@ -1437,23 +1437,58 @@ To rebuild a dead or corrupted rootfs disk:
 1. **Boot another system** that can see the RAID disks: the NAS on the USB backup
    rootfs (above, `root=/dev/sdd1`), or a PC with the disks attached.
 2. **Assemble the RAID read-only** and mount it. Disk letters differ from one
-   machine to another: check with `lsblk` and `mdadm --examine`.
+   machine to another, and from one boot to the next: identify the members with
+   `mdadm --examine`, never from memory.
 
    ```bash
-   mdadm --assemble --readonly /dev/md0 /dev/sda2 /dev/sdb1 /dev/sdc1 /dev/sde1
-   mkdir -p /srv/data && mount -o ro /dev/md0 /srv/data
+   lsblk -o NAME,SIZE,FSTYPE,LABEL,UUID,SERIAL
+   mdadm --examine /dev/sd?* | grep -E '^/dev|Array UUID'   # members of md0
+   mdadm --assemble --readonly /dev/md0 /dev/sdW2 /dev/sdX1 /dev/sdY1 /dev/sdZ1
+   mkdir -p /srv/data
+   mount -o ro /dev/md0 /srv/data || mount -o ro,noload /dev/md0 /srv/data
    ls -l /srv/data/.nas-rootfs/          # pick an archive, usually the latest
    ```
 
-3. **Recreate the target filesystem** (here the new `/dev/sda1`, 4 GB) and extract:
+   `noload` skips the ext4 journal replay, which a plain `ro` mount still attempts
+   after an unclean shutdown and which fails on a read-only array.
+
+3. **Identify the target partition** and put it in a variable. Every command that
+   writes below uses `$TARGET`, never a hard-coded name.
 
    ```bash
-   mkfs.ext3 -L rootfs /dev/sda1
-   mkdir -p /mnt/cible && mount /dev/sda1 /mnt/cible
-   tar --numeric-owner --xattrs --acls -xpzf /srv/data/.nas-rootfs/rootfs-YYYYmmdd-HHMMSS.tar.gz -C /mnt/cible
+   lsblk -o NAME,SIZE,FSTYPE,LABEL,UUID,SERIAL
+   blkid
+   TARGET=/dev/sdX1                      # the ~4 GB rootfs partition, by size and serial
+   [ "$(blkid -o value -s TYPE "$TARGET")" != linux_raid_member ] || echo "STOP: RAID member"
    ```
 
-4. **Recreate what the archive excludes**: the swap file and the emptied directories.
+   If `blkid` reports `linux_raid_member`, this is a RAID partition: stop and
+   choose again. Formatting it destroys a member of `md0`.
+
+   **New disk** (the old rootfs disk is dead): partition it like the original
+   first, with `fdisk`: partition 1 of 4 GB (type Linux, the rootfs), partition 2
+   on the rest (type Linux RAID). Back on the NAS, once it boots on the restored
+   rootfs, give partition 2 back to the array and let it rebuild:
+
+   ```bash
+   mdadm /dev/md0 --add /dev/sdX2        # on the NAS, after the reboot
+   cat /proc/mdstat                      # rebuild progress
+   ```
+
+4. **Recreate the filesystem and extract**:
+
+   ```bash
+   mkfs.ext3 -L rootfs "$TARGET"
+   mkdir -p /mnt/cible && mount "$TARGET" /mnt/cible
+   tar --numeric-owner --xattrs --xattrs-include='*' --acls -xpzf \
+       /srv/data/.nas-rootfs/rootfs-YYYYmmdd-HHMMSS.tar.gz -C /mnt/cible
+   ```
+
+   `--xattrs-include='*'`: with `--xattrs` alone, GNU tar extracts only the
+   `user.*` namespace (`info tar`, Extended File Attributes) and drops the
+   others, file capabilities (`security.capability`) among them.
+
+5. **Recreate what the archive excludes**: the swap file and the emptied directories.
 
    ```bash
    dd if=/dev/zero of=/mnt/cible/swapfile bs=1M count=512
@@ -1462,10 +1497,11 @@ To rebuild a dead or corrupted rootfs disk:
    chmod 1777 /mnt/cible/tmp /mnt/cible/var/tmp
    ```
 
-5. **Check `/mnt/cible/etc/fstab`**: `/` is `/dev/sda1` (the U-Boot `bootargs` say
-   `root=/dev/sda1`). If a line uses `UUID=`, replace it with the new partition's
-   UUID from `blkid /dev/sda1`: `mkfs` gave it a new one.
-6. `umount /mnt/cible /srv/data`, `mdadm --stop /dev/md0`, put the disk back if
+6. **Check `/mnt/cible/etc/fstab`**: on the NAS, `/` is `/dev/sda1` (the U-Boot
+   `bootargs` say `root=/dev/sda1`), so the rootfs disk must end up as the first
+   disk. If a line uses `UUID=`, replace it with the new UUID from
+   `blkid -o value -s UUID "$TARGET"`: `mkfs` gave it a new one.
+7. `umount /mnt/cible /srv/data`, `mdadm --stop /dev/md0`, put the disk back if
    needed, and reboot the NAS on its own disk. Then run
    `sh scripts/deploy.sh --dry-run` from the repository to see whether the restored
    system is behind the repository.
