@@ -31,6 +31,7 @@ This guide covers the complete process, including the solution to the undocument
   - [Phase 16: Temperature-Based Fan Control](#phase-16-temperature-based-fan-control)
 - [Brick Recovery](#brick-recovery)
 - [U-Boot Binary Reference](#u-boot-binary-reference)
+- [NAS Health](#nas-health)
 - [Troubleshooting](#troubleshooting)
 - [Future Work](#future-work)
 - [Repository Files](#repository-files)
@@ -1024,7 +1025,7 @@ ssh root@<nas-ip> "chmod +x /etc/init.d/nas-dashboard && update-rc.d nas-dashboa
 
 Open `http://<nas-ip>:8080` in a browser.
 
-SMART data is cached for 30 s (the page-refresh interval) — without the cache each page render forks 4 `smartctl` calls and takes ~3 s on the Feroceon CPU. With cache, warm renders are ~250 ms.
+RAID, SMART, disk usage and the last rootfs backup come from the health collector's state file, not from `smartctl` at each render — see [NAS Health](#nas-health). Without that state (collector not installed yet), the page shows `UNKNOWN` and `?` for them.
 
 ---
 
@@ -1261,6 +1262,133 @@ with open('uboot_debian.bin', 'wb') as f:
 
 ---
 
+## NAS Health
+
+`scripts/nas_health.py` is a health collector. Cron runs it every 5 minutes as root
+(`scripts/nas/nas-health.cron`, installed as `/etc/cron.d/nas-health`, the
+script itself as `/usr/local/sbin/nas-health`):
+
+```
+*/5 * * * * root flock -n /run/nas-health.lock nice -n 19 ionice -c3 /usr/local/sbin/nas-health >> /var/log/nas-health.log 2>&1
+```
+
+- `flock -n /run/nas-health.lock`: if the previous run is still going (a slow
+  `smartctl` on a dying disk), the new one is skipped instead of piling up.
+- Every subprocess has a 60 s timeout. A probe that hangs or fails gives
+  `unknown` for that check only; the others are kept and the state is still written.
+- `/var/log/nas-health.log` gets a line only when the **global** status changes
+  (with the list of checks that are not `ok`), not every 5 minutes.
+- Expensive checks (SMART, freshness of `/srv/data`) run at most once per
+  `EXPENSIVE_PERIOD_S` (3600 s); in between, the previous result is reused with its
+  `checked_at`. A previous result that is `unknown` is never reused: the check is
+  retried on the next run.
+
+### Statuses
+
+Each check is `ok`, `warn`, `crit` or `unknown`. **`unknown` means the check could
+not run** (file unreadable, probe timed out, mount missing): it is never turned
+into `ok`. The global status is the worst check, in this order:
+
+`ok` < `warn` < `unknown` < `crit`
+
+`unknown` ranks above `warn` because a missing measurement can hide a `crit`.
+
+### Checks and default thresholds
+
+| Check | Measures | Status |
+|---|---|---|
+| `raid` | `md0` in `/proc/mdstat`: `[n/n]`, `[U…U]`, current action, `mismatch_cnt` | missing, inactive or degraded → crit; resync/recovery → warn; `mismatch_cnt` > 0 → warn |
+| `scrub` | last completed `check` of `md0` (kernel log line, or a `check` → `idle` transition seen by the collector) | none for more than 40 days → warn; none seen yet, observed for less than 40 days → `unknown` |
+| `smart.<dev>` | `smartctl -n standby -H -A` (never wakes a sleeping disk): verdict, temperature, hours, attributes 5, 197, 198, 199 | FAILED → crit; 197 or 198 > 0 → warn; 5 or 199 above the baseline → warn; asleep with no reading for 24 h → `unknown` |
+| `smartd` | `smartd` process | stopped → warn |
+| `space./`, `space./srv/data` | % used (as `df`) | ≥ 85 % warn, ≥ 95 % crit; not mounted → `unknown` |
+| `replication.pugin` | last success in `/var/log/repliquer-pugin.log` (rotated `.1` and `.1.gz` included), repository size history | last success older than 36 h → crit; `/srv/data` projected full in less than 60 days → warn |
+| `freshness.<dir>` | newest file mtime in each top-level directory of `/srv/data` | shown only; optional per-directory threshold `FRESHNESS_MAX_DAYS_<dir>` |
+| `rootfs_backup` | last successful rootfs archive in `/var/log/backup-rootfs.log` | older than 8 days → warn; none → warn |
+| `filesystems` | `/` and `/srv/data` mounted, not `ro`; `tune2fs -l` error count | missing or `ro` → crit; errors > 0 → warn |
+| `ata_errors` | ATA / I/O errors in the kernel log since boot | > 0 → warn |
+| `clock` | plausible year, NTP running | year < 2026 → crit; NTP stopped → warn |
+| `notify_config` | webhook set in `/etc/restic/notify.conf` | missing → warn |
+| `drift` | sha256 of the deployed files against the deployment manifest | mismatch → warn |
+
+Freshness skips `lost+found` and hidden directories (names starting with `.`).
+When `/srv/data` is not mounted, or its directory listing fails, a single
+`freshness` check (no suffix) is `unknown` instead.
+
+`scrub` stays `unknown` after installation until the first `checkarray` is seen
+(Debian runs it on the first Sunday of the month): this is expected.
+
+### Configuration: `/etc/default/nas-health`
+
+`scripts/nas/nas-health.default` is the template: every key with its default
+value, commented out. Uncomment a line to change it.
+
+| Key | Default |
+|---|---|
+| `SPACE_WARN_PCT` / `SPACE_CRIT_PCT` | 85 / 95 |
+| `SCRUB_MAX_DAYS` | 40 |
+| `REPLICATION_MAX_HOURS` | 36 |
+| `PROJECTION_MIN_DAYS` | 60 |
+| `ROOTFS_BACKUP_MAX_DAYS` | 8 |
+| `MIN_YEAR` | 2026 |
+| `EXPENSIVE_PERIOD_S` | 3600 |
+| `SMART_STALE_S` | 86400 |
+| `SMART_DEVICES` | `sda sdb sdc sdd` |
+| `DATA_MOUNT` / `DATA_DEVICE` / `ROOT_DEVICE` | `/srv/data` / `/dev/md0` / `/dev/sda1` |
+| `FRESHNESS_MAX_DAYS_<dir>` | none (e.g. `FRESHNESS_MAX_DAYS_pugin=2`) |
+
+### SMART baseline
+
+Attributes 5 (reallocated sectors) and 199 (UDMA CRC errors) are compared with a
+**baseline** stored on the first reading of each disk: an old disk with a few
+reallocated sectors is not `warn` forever, but any increase is. After replacing a
+disk, or once an increase has been looked at, reset the baseline:
+
+```bash
+nas-health --rebaseline-smart
+```
+
+### State file: `/var/lib/nas-health/state.json`
+
+Written atomically (temporary file, `fsync`, `rename`), so a reader never sees a
+truncated file. A corrupt or unreadable previous state is ignored and the collector
+starts from scratch.
+
+```json
+{"version": 1, "generated_at": 1795000000, "status": "warn",
+ "checks": {"raid": {"status": "ok", "value": {"state": "clean", "map": "UUUU"},
+                     "detail": "", "checked_at": 1795000000}},
+ "memo": {"scrub": {"observing_since": 1795000000, "in_check": false, "last_completed": null},
+          "smart_baseline": {"sda": {"5": 0, "199": 0}}}}
+```
+
+Each check is `{"status", "value", "detail", "checked_at"}`. `value` depends on
+the check and some fields can be `null` (a missing SMART attribute,
+`days_to_full` when the data is not growing).
+
+### `/api/status`
+
+The dashboard (`scripts/webui.py`) no longer runs `smartctl` or reads
+`/proc/mdstat`: it serves the collector's state. The page shows a banner with the
+global status and the list of checks that are not `ok`, worst first.
+
+`/api/status` keeps its previous keys (`uptime`, `temps`, `fan`, `load`, `memory`,
+`raid`, `smart`, `services`) and adds:
+
+- `health`: `{"status", "age", "checks"}`. `status` is `unknown` when the state file
+  is missing, unreadable, older than 15 minutes, or dated more than 60 s in the
+  future (clock jump). `age` is in seconds; the checks are still listed.
+- `disks`: one entry per `space.*` check (`mount`, `status`, `pct`, `total`,
+  `avail`, in bytes).
+- `last_backup`: the `rootfs_backup` detail, or `?`.
+
+`raid` is now `OK`, `DEGRADED`, `SYNCING`, `MISSING` or `UNKNOWN`. `smart` always
+has one entry per disk, with string values (`pending`, `offline_unc`, `crc` added);
+when the state is stale or the check is `unknown`, `health` is `?` and the other
+fields are empty, so an old temperature is never shown as current.
+
+---
+
 ## Troubleshooting
 
 ### No SATA Disks Detected
@@ -1375,6 +1503,10 @@ The Doozan kernel 6.5.7 works but is not the latest. Building a newer kernel req
 │   ├── patch_uboot.py                 # U-Boot patcher for automatic Debian boot
 │   ├── harden.sh                      # Security hardening (firewall, SSH, Samba, NFS port pinning)
 │   ├── webui.py                       # Web dashboard (deployed as /usr/local/bin/nas-dashboard.py)
+│   ├── nas_health.py                  # Health collector (deployed as /usr/local/sbin/nas-health)
+│   ├── nas/
+│   │   ├── nas-health.cron            # Cron entry for the collector (/etc/cron.d/nas-health)
+│   │   └── nas-health.default         # Thresholds (deployed to /etc/default/nas-health)
 │   ├── dashboard.init                 # SysV init script for the web dashboard
 │   ├── fan-control.sh                 # Temperature-based fan daemon
 │   ├── fan-control.init               # SysV init script for the fan daemon
@@ -1394,7 +1526,8 @@ The Doozan kernel 6.5.7 works but is not the latest. Building a newer kernel req
 ├── test/
 │   ├── run_tests.sh                   # Hardware acceptance suite — runs ON the NAS
 │   ├── host_checks.sh                 # Host-side gates (lint, syntax, DTS, doc drift)
-│   └── unit_fan_control.sh            # Truth table + properties of the fan state machine
+│   ├── unit_fan_control.sh            # Truth table + properties of the fan state machine
+│   └── unit_python.sh                 # Python unit tests (every test_*.py, unittest)
 └── uboot/                             # NAND dumps (not in git — too large)
 ```
 
