@@ -1,7 +1,7 @@
 """Porte 8 : aucun secret dans les fichiers suivis par git.
 
 Le dépôt est public. Signale : URL de webhook (Discord, Slack), clé privée,
-affectation d'un mot de passe / jeton / secret littéral, IPv4 publique.
+jeton Bearer, affectation d'un mot de passe / jeton / secret littéral, IPv4 publique.
 IPv4 RFC 1918 et spéciales tolérées, ainsi qu'une liste blanche explicite de
 résolveurs DNS publics (connus de tous, ne révèlent rien).
 
@@ -17,14 +17,23 @@ import sys
 ALLOWED_PUBLIC_IPV4 = {"8.8.8.8", "8.8.4.4", "1.1.1.1", "1.0.0.1", "9.9.9.9"}
 
 PATTERNS = [
-    ("webhook", re.compile(r"https?://(?:[\w-]+\.)?discord(?:app)?\.com/api/webhooks/\S+")),
+    ("webhook", re.compile(r"https?://(?:[\w-]+\.)?discord(?:app)?\.com/api/(?:v\d+/)?webhooks/\S+")),
     ("webhook", re.compile(r"hooks\.slack\.com/services/\S+")),
     ("clé privée", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
-    ("affectation de secret", re.compile(
-        r"(?i)\b(?:password|passwd|passe|mot_de_passe|token|secret|api_?key)\b"
-        r"[\"']?\s*[:=]\s*[\"']?(?![$<{])[^\s\"']{8,}")),
+    ("jeton Bearer", re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{16,}")),
 ]
-IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+# Nom de secret, éventuellement préfixé (GITHUB_TOKEN, DB_PASSWORD, MQTT_PASS),
+# suivi d'une valeur littérale. Une valeur qui commence par $, < ou { est une
+# référence ou un gabarit ; une valeur contenant ( ou [ est calculée
+# (os.environ[...], getpass.getpass(), read_secret(path)) : ni l'une ni l'autre
+# n'est un secret écrit dans le fichier.
+ASSIGNMENT = re.compile(
+    r"(?i)(?:\b|_)(?:password|passwd|passe|pass|mot_de_passe|token|secret|api_?key)\b"
+    r"[\"']?\s*[:=]\s*[\"']?(?![$<{])(?P<value>[^\s\"']{8,})")
+# Bornée : pas de chiffre ni de point juste avant, pas de « .chiffre » ni de
+# chiffre juste après — un OID SNMP (1.3.6.1.4.1.2021.10) n'est pas une IPv4,
+# mais une adresse publique en fin de phrase, suivie d'un point, en reste une.
+IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\.?\d)")
 
 
 def scan_text(path: str, text: str) -> list[str]:
@@ -33,6 +42,8 @@ def scan_text(path: str, text: str) -> list[str]:
         for name, rx in PATTERNS:
             if rx.search(line):
                 found.append(f"{path}:{lineno}: {name}")
+        if any(not set("([") & set(m.group("value")) for m in ASSIGNMENT.finditer(line)):
+            found.append(f"{path}:{lineno}: affectation de secret")
         for m in IPV4.finditer(line):
             ip = m.group(0)
             try:

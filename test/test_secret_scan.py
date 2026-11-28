@@ -37,6 +37,43 @@ class SecretScan(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertTrue(found[0].startswith("dir/f.txt:2: "), found[0])
 
+    # I3 : noms préfixés et PASS seul
+    def test_prefixed_token(self):
+        self.assertTrue(scan_text("f", "GITHUB_TOK" + "EN=abcdef0123456789"))
+
+    def test_prefixed_password(self):
+        self.assertTrue(scan_text("f", "DB_PASS" + "WORD=hunter22xyzab"))
+
+    def test_prefixed_pass(self):
+        self.assertTrue(scan_text("f", "MQTT_PA" + "SS=hunter22xyzab"))
+
+    def test_bare_pass(self):
+        self.assertTrue(scan_text("f", "PA" + "SS=hunter22xyzab"))
+
+    # M3 : webhook Discord versionné, en-tête Bearer
+    def test_discord_versioned_webhook(self):
+        self.assertTrue(scan_text("f", "https://discord.com/api/v10/" + "webhooks/123/abc"))
+
+    def test_bearer_header(self):
+        self.assertTrue(scan_text("f", "Authorization: Bear" + "er abcdefghijklmnop0123"))
+
+    # M1 : un OID SNMP n'est pas une IPv4
+    def test_snmp_oid_ok(self):
+        self.assertEqual(scan_text("f", "snmpget 1.3.6.1.4.1.2021.10"), [])
+
+    def test_public_ipv4_end_of_sentence(self):
+        self.assertTrue(scan_text("f", "Copie vers 93.184." + "216.34."))
+
+    # M2 : valeur calculée (appel, indexation), pas un littéral
+    def test_env_lookup_ok(self):
+        self.assertEqual(scan_text("f", 'token = os.environ["HA_TOKEN"]'), [])
+
+    def test_getpass_ok(self):
+        self.assertEqual(scan_text("f", "password = getpass.getpass()"), [])
+
+    def test_function_call_ok(self):
+        self.assertEqual(scan_text("f", "secret = read_secret(path)"), [])
+
     def test_private_ipv4_ok(self):
         self.assertEqual(scan_text("f", "192.168.1.27 10.0.0.1 172.16.0.1"), [])
 
