@@ -120,26 +120,6 @@ def get_fan():
     return fan
 
 
-def get_raid_status():
-    mdstat = run("cat /proc/mdstat")
-    if not mdstat:
-        return None, None, None
-    status = "OK"
-    detail = ""
-    progress = ""
-    for line in mdstat.split("\n"):
-        if "md0" in line:
-            detail = line.strip()
-        if "[" in line and "_" in line:
-            status = "DEGRADED"
-        if "[UUUU]" in line or "[UU]" in line:
-            status = "OK"
-        if "recovery" in line or "reshape" in line or "resync" in line:
-            status = "SYNCING"
-            progress = line.strip()
-    return status, detail, progress
-
-
 def get_disks():
     lines = run("df -h /srv/data / 2>/dev/null").split("\n")
     disks = []
@@ -155,53 +135,6 @@ def get_disks():
                 "mount": parts[5],
             })
     return disks
-
-
-_SMART_CACHE = {"ts": 0, "data": []}
-_SMART_TTL = 30  # seconds — matches page auto-refresh
-
-
-def get_smart():
-    """Get SMART health for each SATA disk (cached for _SMART_TTL seconds)."""
-    now = time.time()
-    if now - _SMART_CACHE["ts"] < _SMART_TTL and _SMART_CACHE["data"]:
-        return _SMART_CACHE["data"]
-    results = []
-    for dev in ["sda", "sdb", "sdc", "sdd"]:
-        path = f"/dev/{dev}"
-        if not os.path.exists(path):
-            continue
-        smart_all = run(f"smartctl -AH {path} 2>/dev/null")
-
-        passed = "PASSED" in smart_all if smart_all else None
-        disk_temp = ""
-        power_hours = ""
-        realloc_count = ""
-        for line in smart_all.split("\n"):
-            low = line.lower()
-            if "temperature_celsius" in low or "airflow_temperature" in low:
-                # Format: "194 Temperature_Celsius ... 26 (0 8 0 0 0)"
-                # The raw value starts after the last "-"
-                raw = line.split("-")[-1].strip().split()[0] if "-" in line else ""
-                if raw and not disk_temp:
-                    disk_temp = raw
-            elif "power_on_hours" in low:
-                raw = line.split("-")[-1].strip().split()[0] if "-" in line else ""
-                power_hours = raw
-            elif "reallocated_sector" in low:
-                raw = line.split("-")[-1].strip().split()[0] if "-" in line else ""
-                realloc_count = raw
-
-        results.append({
-            "dev": dev,
-            "health": "OK" if passed else ("FAIL" if passed is False else "?"),
-            "temp": disk_temp,
-            "hours": power_hours,
-            "realloc": realloc_count,
-        })
-    _SMART_CACHE["ts"] = now
-    _SMART_CACHE["data"] = results
-    return results
 
 
 def get_services():
@@ -228,10 +161,160 @@ def get_network():
     return hostname, ip
 
 
-def get_last_backup():
-    """Read last backup status."""
-    log = run("tail -1 /var/log/backup-rootfs.log 2>/dev/null")
-    return log if log else "No backup yet"
+# --- État du collecteur nas-health -------------------------------------------
+# Le webui ne mesure plus RAID, SMART ni sauvegarde : il lit l'état écrit par
+# nas_health.py (cron, toutes les 5 min). Il ne l'importe pas : seul le JSON
+# fait foi, et tout ce qui en vient est traité comme non fiable (types compris).
+
+HEALTH_STATE = "/var/lib/nas-health/state.json"
+STATE_MAX_AGE = 900       # s : au-delà, l'état servi est périmé
+FUTURE_TOLERANCE = 60     # s : un generated_at plus loin dans le futur = horloge fausse
+HEALTH_STATUSES = ("ok", "warn", "crit", "unknown")
+SMART_DEVICES = ["sda", "sdb", "sdc", "sdd"]
+_LEGACY_RAID = {"clean": "OK", "degraded": "DEGRADED", "inactive": "DEGRADED",
+                "syncing": "SYNCING", "missing": "MISSING"}
+
+
+def _is_int(x):
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
+def _reject_constant(name):
+    raise ValueError(f"constante JSON non standard : {name}")
+
+
+def load_health(text, now):
+    """Texte de state.json -> {"status", "age", "checks"}. status vaut
+    "unknown" si le texte est absent, illisible, mal typé, périmé ou daté du
+    futur ; les checks lisibles restent fournis (pour la page). Ne lève jamais."""
+    health = {"status": "unknown", "age": None, "checks": {}}
+    if text is None:
+        return health
+    try:
+        state = json.loads(text, parse_constant=_reject_constant)
+    except Exception:
+        return health
+    if not isinstance(state, dict):
+        return health
+    checks = state.get("checks")
+    if isinstance(checks, dict):
+        health["checks"] = {str(k): v for k, v in checks.items() if isinstance(v, dict)}
+    generated_at = state.get("generated_at")
+    if not _is_int(generated_at):
+        return health
+    health["age"] = int(now) - generated_at
+    status = state.get("status")
+    if health_fresh(health) and status in HEALTH_STATUSES:
+        health["status"] = status
+    return health
+
+
+def health_fresh(health):
+    """Vrai si l'état a été lu, n'est pas périmé et n'est pas daté du futur."""
+    age = health.get("age")
+    return _is_int(age) and -FUTURE_TOLERANCE <= age <= STATE_MAX_AGE
+
+
+def read_health(now):
+    """Lit HEALTH_STATE ; toute erreur de lecture donne un état absent."""
+    try:
+        with open(HEALTH_STATE, encoding="utf-8") as f:
+            text = f.read()
+    except (OSError, UnicodeDecodeError):
+        text = None
+    return load_health(text, now)
+
+
+def _fresh_check(health, name):
+    """Contrôle `name` d'un état frais dont le statut n'est pas unknown, sinon None."""
+    if not health_fresh(health):
+        return None
+    c = health.get("checks", {}).get(name)
+    if not isinstance(c, dict) or c.get("status") not in ("ok", "warn", "crit"):
+        return None
+    return c
+
+
+def _value_dict(c):
+    v = c.get("value") if c else None
+    return v if isinstance(v, dict) else {}
+
+
+def legacy_raid(health):
+    """Ancienne valeur de /api/status["raid"] : OK, DEGRADED, SYNCING, MISSING, UNKNOWN."""
+    state = _value_dict(_fresh_check(health, "raid")).get("state")
+    return _LEGACY_RAID.get(state, "UNKNOWN") if isinstance(state, str) else "UNKNOWN"
+
+
+def _str(x):
+    """Valeur SMART en chaîne, comme avant ; "" pour null ou un type inattendu."""
+    if _is_int(x):
+        return str(x)
+    return x if isinstance(x, str) else ""
+
+
+def legacy_smart(health, devices):
+    """Une entrée par disque, toujours (ha-monitoring.yaml prend `first`).
+    Un état périmé ou un contrôle unknown donne health "?" et des champs vides :
+    aucune température périmée n'est présentée comme actuelle."""
+    out = []
+    for dev in devices:
+        c = _fresh_check(health, f"smart.{dev}")
+        v = _value_dict(c)
+        h = v.get("health")
+        entry = {"dev": dev,
+                 "health": {"PASSED": "OK", "FAILED": "FAIL"}.get(h, "?") if isinstance(h, str)
+                 else "?"}
+        for key in ("temp", "hours", "realloc", "pending", "offline_unc", "crc"):
+            entry[key] = _str(v.get(key))
+        out.append(entry)
+    return out
+
+
+def legacy_disks(health):
+    """Contrôles space.<point> d'un état frais -> [{"mount","status","pct","total","avail"}]."""
+    disks = []
+    for name in sorted(health.get("checks", {})):
+        if not name.startswith("space."):
+            continue
+        c = _fresh_check(health, name)
+        v = _value_dict(c)
+        if not c or not all(_is_int(v.get(k)) for k in ("pct", "total", "avail")):
+            continue
+        disks.append({"mount": name[len("space."):], "status": c["status"],
+                      "pct": v["pct"], "total": v["total"], "avail": v["avail"]})
+    return disks
+
+
+def legacy_last_backup(health):
+    """Détail du contrôle rootfs_backup, ou "?" s'il est absent, unknown ou périmé."""
+    c = _fresh_check(health, "rootfs_backup")
+    detail = c.get("detail") if c else None
+    return detail if isinstance(detail, str) and detail else "?"
+
+
+def raid_progress(health):
+    """Avancement d'une resync/check en pourcentage (float), ou None."""
+    p = _value_dict(_fresh_check(health, "raid")).get("progress")
+    if not isinstance(p, str):
+        return None
+    try:
+        pct = float(p.rstrip("%"))
+    except ValueError:
+        return None
+    return pct if 0 <= pct <= 100 else None
+
+
+def api_payload(live, health):
+    """Charge de /api/status : mesures live + clés héritées tirées de l'état."""
+    payload = dict(live)
+    payload["raid"] = legacy_raid(health)
+    payload["smart"] = legacy_smart(health, SMART_DEVICES)
+    payload["disks"] = legacy_disks(health)
+    payload["last_backup"] = legacy_last_backup(health)
+    payload["health"] = {"status": health.get("status", "unknown"), "age": health.get("age"),
+                         "checks": health.get("checks", {})}
+    return payload
 
 
 def pct_to_int(pct_str):
@@ -241,22 +324,27 @@ def pct_to_int(pct_str):
         return 0
 
 
-def render_page():
+def render_page(health):
     hostname, ips = get_network()
     uptime = get_uptime()
     load1, load5, load15 = get_load()
     mem_total, mem_used, mem_pct = get_memory()
     temps = get_temperatures()
     fan = get_fan()
-    raid_status, raid_detail, raid_progress = get_raid_status()
+    raid_status = legacy_raid(health)
+    raid_check = _fresh_check(health, "raid")
+    raid_detail = raid_check.get("detail") if raid_check else None
+    raid_detail = raid_detail if isinstance(raid_detail, str) else ""
+    raid_pct = raid_progress(health)
     disks = get_disks()
-    smart = get_smart()
+    smart = legacy_smart(health, SMART_DEVICES)
     services = get_services()
-    last_backup = get_last_backup()
+    last_backup = legacy_last_backup(health)
     now = time.strftime("%Y-%m-%d %H:%M:%S")
 
     # RAID color
-    raid_color = {"OK": "#4caf50", "DEGRADED": "#f44336", "SYNCING": "#ff9800"}.get(raid_status, "#999")
+    raid_color = {"OK": "#4caf50", "DEGRADED": "#f44336", "MISSING": "#f44336",
+                  "SYNCING": "#ff9800"}.get(raid_status, "#999")
 
     # Temp colors helper
     def _temp_style(t, warn=45, crit=55):
@@ -311,7 +399,7 @@ def render_page():
         <tr>
             <td><code>/dev/{html.escape(s['dev'])}</code></td>
             <td style="color:{h_color}">{html.escape(s['health'])}</td>
-            <td>{html.escape(s['temp'])}°C</td>
+            <td>{html.escape(s['temp'] or '?')}°C</td>
             <td>{hours_str}</td>
             <td style="color:{r_color}">{html.escape(s['realloc'])}</td>
         </tr>"""
@@ -323,17 +411,25 @@ def render_page():
         svc_rows += f'<div class="svc">{dot} {s["name"]}</div>'
 
     # RAID section
-    raid_html = ""
-    if raid_status:
-        raid_html = f"""
+    progress_html = ""
+    if raid_pct is not None:
+        progress_html = f"""
+            <div class="stat">
+                <span class="label">Progress</span>
+                <span>
+                    <div class="bar" style="width:100px"><div class="fill" style="width:{raid_pct:.1f}%;background:#ff9800"></div></div>
+                    <span class="pct">{raid_pct:.1f}%</span>
+                </span>
+            </div>"""
+    raid_html = f"""
         <div class="card">
             <h2>RAID 5</h2>
             <div class="stat">
                 <span class="label">Status</span>
                 <span class="value" style="color:{raid_color}">{raid_status}</span>
             </div>
-            <div class="detail"><code>{html.escape(raid_detail or '')}</code></div>
-            {'<div class="detail"><code>' + html.escape(raid_progress) + '</code></div>' if raid_progress else ''}
+            {progress_html}
+            <div class="detail"><code>{html.escape(raid_detail)}</code></div>
         </div>"""
 
     page = f"""<!DOCTYPE html>
@@ -444,27 +540,24 @@ td {{ padding: 6px 8px; border-bottom: 1px solid #1a1a2e; font-size: 0.9em; }}
 class DashboardHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/" or self.path == "/index.html":
-            content = render_page().encode()
+            content = render_page(read_health(int(time.time()))).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", len(content))
             self.end_headers()
             self.wfile.write(content)
         elif self.path == "/api/status":
-            temps = get_temperatures()
-            raid_status, _, _ = get_raid_status()
             load1, load5, load15 = get_load()
             mem_total, mem_used, mem_pct = get_memory()
-            data = json.dumps({
+            live = {
                 "uptime": get_uptime(),
-                "temps": temps,
+                "temps": get_temperatures(),
                 "fan": get_fan(),
                 "load": [load1, load5, load15],
                 "memory": {"total": mem_total, "used": mem_used, "pct": mem_pct},
-                "raid": raid_status,
-                "smart": get_smart(),
                 "services": get_services(),
-            })
+            }
+            data = json.dumps(api_payload(live, read_health(int(time.time()))))
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
