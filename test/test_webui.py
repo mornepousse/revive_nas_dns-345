@@ -7,6 +7,7 @@ l'état est passé en texte, les mesures « live » sont factices.
 import json
 import os
 import sys
+import tempfile
 import unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -205,6 +206,153 @@ class BannerTests(unittest.TestCase):
         for checks in ([], {"a": None}, {"a": {"status": ["crit"], "detail": None}}):
             with self.subTest(checks=checks):
                 webui.health_banner_html({"status": "warn", "age": 0, "checks": checks})
+
+XSS = "<img src=x onerror=alert(1)>"
+XSS_ESC = "&lt;img src=x onerror=alert(1)&gt;"
+
+
+class RenderPiecesTests(unittest.TestCase):
+    def test_smart_rows_escape_hours(self):
+        row = {"dev": "sda", "health": "OK", "temp": "31", "hours": XSS, "realloc": "0",
+               "pending": "", "offline_unc": "", "crc": ""}
+        out = webui.smart_rows_html([row])
+        self.assertNotIn("<img", out)
+        self.assertIn(XSS_ESC, out)
+
+    def test_smart_rows_escape_all_fields(self):
+        row = {k: XSS for k in ("dev", "health", "temp", "hours", "realloc",
+                                "pending", "offline_unc", "crc")}
+        out = webui.smart_rows_html([row])
+        self.assertNotIn("<img", out)
+
+    def test_smart_rows_hours_formatted(self):
+        row = {"dev": "sda", "health": "OK", "temp": "", "hours": "20000", "realloc": "0"}
+        out = webui.smart_rows_html([row])
+        self.assertIn("2y", out)
+        self.assertIn("?°C", out)
+
+    def test_raid_card_escapes_detail(self):
+        checks = {"raid": check("warn", raid_value("syncing", "12.5%"), XSS)}
+        out = webui.raid_card_html(health_of(state(checks=checks)))
+        self.assertNotIn("<img", out)
+        self.assertIn(XSS_ESC, out)
+        self.assertIn("SYNCING", out)
+        self.assertIn("12.5%", out)
+
+    def test_last_backup_escaped(self):
+        checks = {"rootfs_backup": check("warn", NOW - 86400 * 9, XSS)}
+        out = webui.last_backup_html(health_of(state(checks=checks)))
+        self.assertNotIn("<img", out)
+        self.assertIn(XSS_ESC, out)
+
+
+class FreshnessGuardTests(unittest.TestCase):
+    """Échouent si _fresh_check est remplacé par checks.get(name)."""
+
+    def checks(self, status="ok"):
+        return {"space./srv/data": check(status, {"pct": 40, "total": 4000, "avail": 2400}),
+                "rootfs_backup": check(status, NOW - 86400, "dernière sauvegarde il y a 1 j")}
+
+    def test_raid_progress(self):
+        def h(progress):
+            return health_of(state(checks={"raid": check("warn", raid_value("syncing", progress))}))
+        self.assertEqual(webui.raid_progress(h("45.2")), 45.2)
+        self.assertEqual(webui.raid_progress(h("45.2%")), 45.2)
+        for bad in ("abc%", "", "150%", None, 3):
+            with self.subTest(progress=bad):
+                self.assertIsNone(webui.raid_progress(h(bad)))
+        stale = state(generated_at=NOW - 901,
+                      checks={"raid": check("warn", raid_value("syncing", "45.2%"))})
+        self.assertIsNone(webui.raid_progress(health_of(stale)))
+
+    def test_disks_fresh_listed(self):
+        self.assertEqual(len(webui.legacy_disks(health_of(state(checks=self.checks())))), 1)
+
+    def test_disks_stale_empty(self):
+        h = health_of(state(generated_at=NOW - 901, checks=self.checks()))
+        self.assertEqual(webui.legacy_disks(h), [])
+
+    def test_disks_unknown_check_skipped(self):
+        h = health_of(state(checks=self.checks("unknown")))
+        self.assertEqual(webui.legacy_disks(h), [])
+
+    def test_last_backup_fresh(self):
+        h = health_of(state(checks=self.checks()))
+        self.assertEqual(webui.legacy_last_backup(h), "dernière sauvegarde il y a 1 j")
+
+    def test_last_backup_stale_is_question_mark(self):
+        h = health_of(state(generated_at=NOW - 901, checks=self.checks()))
+        self.assertEqual(webui.legacy_last_backup(h), "?")
+
+    def test_last_backup_unknown_is_question_mark(self):
+        h = health_of(state(checks=self.checks("unknown")))
+        self.assertEqual(webui.legacy_last_backup(h), "?")
+
+
+class LoadHealthEdgeTests(unittest.TestCase):
+    def test_nan_and_infinity_refused(self):
+        base = json.dumps(state())
+        for const in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(const=const):
+                text = base.replace('"memo": {}', f'"memo": {{"x": {const}}}')
+                self.assertIn(const, text)
+                h = webui.load_health(text, NOW)
+                self.assertEqual(h["status"], "unknown")
+                self.assertEqual(h["checks"], {})
+
+    def test_future_boundary(self):
+        self.assertEqual(health_of(state(status="ok", generated_at=NOW + 60))["status"], "ok")
+        self.assertEqual(health_of(state(status="ok", generated_at=NOW + 61))["status"],
+                         "unknown")
+
+    def test_stale_boundary(self):
+        self.assertEqual(health_of(state(status="ok", generated_at=NOW - 900))["status"], "ok")
+
+
+class ReadHealthTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def path(self, name, data=None):
+        p = os.path.join(self.tmp.name, name)
+        if data is not None:
+            with open(p, "wb") as f:
+                f.write(data)
+        return p
+
+    def test_read_health_valid(self):
+        p = self.path("state.json", json.dumps(state(status="warn")).encode())
+        self.assertEqual(webui.read_health(NOW, p)["status"], "warn")
+
+    def test_read_health_missing(self):
+        h = webui.read_health(NOW, self.path("absent.json"))
+        self.assertEqual(h["status"], "unknown")
+        self.assertIsNone(h["age"])
+
+    def test_read_health_invalid_utf8(self):
+        h = webui.read_health(NOW, self.path("bad.json", b'{"status": "ok\xff\xfe"}'))
+        self.assertEqual(h["status"], "unknown")
+
+    def test_read_health_too_big(self):
+        body = json.dumps(state(status="warn"))
+        pad = 1_000_001 - len(body)
+        big = body[:-1] + ', "pad": "' + "x" * pad + '"}'
+        self.assertGreater(len(big.encode()), 1_000_000)
+        h = webui.read_health(NOW, self.path("big.json", big.encode()))
+        self.assertEqual(h["status"], "unknown")
+        self.assertEqual(h["checks"], {})
+
+    def test_read_health_at_limit_accepted(self):
+        body = json.dumps(state(status="warn"))
+        filler = 1_000_000 - len(body) - len(', "pad": ""')
+        text = body[:-1] + ', "pad": "' + "x" * filler + '"}'
+        self.assertEqual(len(text.encode()), 1_000_000)
+        self.assertEqual(webui.read_health(NOW, self.path("ok.json", text.encode()))["status"],
+                         "warn")
+
+    def test_read_health_default_path(self):
+        self.assertEqual(webui.read_health.__defaults__, (webui.HEALTH_STATE,))
 
 
 if __name__ == "__main__":

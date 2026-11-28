@@ -215,11 +215,16 @@ def health_fresh(health):
     return _is_int(age) and -FUTURE_TOLERANCE <= age <= STATE_MAX_AGE
 
 
-def read_health(now):
-    """Lit HEALTH_STATE ; toute erreur de lecture donne un état absent."""
+HEALTH_MAX_BYTES = 1_000_000   # au-delà, state.json n'est pas un état du collecteur
+
+
+def read_health(now, path=HEALTH_STATE):
+    """Lit `path` (au plus HEALTH_MAX_BYTES octets) ; toute erreur de lecture,
+    un UTF-8 invalide ou un fichier trop gros donnent un état absent."""
     try:
-        with open(HEALTH_STATE, encoding="utf-8") as f:
-            text = f.read()
+        with open(path, "rb") as f:
+            data = f.read(HEALTH_MAX_BYTES + 1)
+        text = data.decode("utf-8") if len(data) <= HEALTH_MAX_BYTES else None
     except (OSError, UnicodeDecodeError):
         text = None
     return load_health(text, now)
@@ -363,6 +368,69 @@ def pct_to_int(pct_str):
         return 0
 
 
+def _esc(x):
+    return html.escape(x if isinstance(x, str) else "")
+
+
+def smart_rows_html(smart):
+    """Lignes du tableau SMART ; tout champ venu de l'état est échappé."""
+    rows = ""
+    for s in smart:
+        health, realloc, hours = s.get("health"), s.get("realloc"), s.get("hours")
+        h_color = "#4caf50" if health == "OK" else "#f44336" if health == "FAIL" else "#999"
+        r_color = "#4caf50" if realloc == "0" else "#f44336" if realloc else "#999"
+        hours_str = ""
+        if hours:
+            try:
+                h = int(hours)
+                hours_str = f"{h // 24 // 365}y" if h > 8760 else f"{h // 24}d"
+            except (TypeError, ValueError):
+                hours_str = _esc(hours)
+        rows += f"""
+        <tr>
+            <td><code>/dev/{_esc(s.get('dev'))}</code></td>
+            <td style="color:{h_color}">{_esc(health)}</td>
+            <td>{_esc(s.get('temp') or '?')}°C</td>
+            <td>{hours_str}</td>
+            <td style="color:{r_color}">{_esc(realloc)}</td>
+        </tr>"""
+    return rows
+
+
+def raid_card_html(health):
+    """Carte RAID : statut hérité, barre d'avancement, détail échappé."""
+    status = legacy_raid(health)
+    color = {"OK": "#4caf50", "DEGRADED": "#f44336", "MISSING": "#f44336",
+             "SYNCING": "#ff9800"}.get(status, "#999")
+    c = _fresh_check(health, "raid")
+    detail = c.get("detail") if c else None
+    pct = raid_progress(health)
+    progress = ""
+    if pct is not None:
+        progress = f"""
+            <div class="stat">
+                <span class="label">Progress</span>
+                <span>
+                    <div class="bar" style="width:100px"><div class="fill" style="width:{pct:.1f}%;background:#ff9800"></div></div>
+                    <span class="pct">{pct:.1f}%</span>
+                </span>
+            </div>"""
+    return f"""
+        <div class="card">
+            <h2>RAID 5</h2>
+            <div class="stat">
+                <span class="label">Status</span>
+                <span class="value" style="color:{color}">{status}</span>
+            </div>
+            {progress}
+            <div class="detail"><code>{_esc(detail)}</code></div>
+        </div>"""
+
+
+def last_backup_html(health):
+    return f'<div class="backup">Last backup: {_esc(legacy_last_backup(health))}</div>'
+
+
 def render_page(health):
     hostname, ips = get_network()
     uptime = get_uptime()
@@ -370,20 +438,10 @@ def render_page(health):
     mem_total, mem_used, mem_pct = get_memory()
     temps = get_temperatures()
     fan = get_fan()
-    raid_status = legacy_raid(health)
-    raid_check = _fresh_check(health, "raid")
-    raid_detail = raid_check.get("detail") if raid_check else None
-    raid_detail = raid_detail if isinstance(raid_detail, str) else ""
-    raid_pct = raid_progress(health)
     disks = get_disks()
     smart = legacy_smart(health, SMART_DEVICES)
     services = get_services()
-    last_backup = legacy_last_backup(health)
     now = time.strftime("%Y-%m-%d %H:%M:%S")
-
-    # RAID color
-    raid_color = {"OK": "#4caf50", "DEGRADED": "#f44336", "MISSING": "#f44336",
-                  "SYNCING": "#ff9800"}.get(raid_status, "#999")
 
     # Temp colors helper
     def _temp_style(t, warn=45, crit=55):
@@ -422,26 +480,7 @@ def render_page(health):
             </td>
         </tr>"""
 
-    # SMART rows
-    smart_rows = ""
-    for s in smart:
-        h_color = "#4caf50" if s["health"] == "OK" else "#f44336" if s["health"] == "FAIL" else "#999"
-        r_color = "#4caf50" if s["realloc"] == "0" else "#f44336" if s["realloc"] else "#999"
-        hours_str = ""
-        if s["hours"]:
-            try:
-                h = int(s["hours"])
-                hours_str = f"{h // 24 // 365}y" if h > 8760 else f"{h // 24}d"
-            except ValueError:
-                hours_str = s["hours"]
-        smart_rows += f"""
-        <tr>
-            <td><code>/dev/{html.escape(s['dev'])}</code></td>
-            <td style="color:{h_color}">{html.escape(s['health'])}</td>
-            <td>{html.escape(s['temp'] or '?')}°C</td>
-            <td>{hours_str}</td>
-            <td style="color:{r_color}">{html.escape(s['realloc'])}</td>
-        </tr>"""
+    smart_rows = smart_rows_html(smart)
 
     # Service rows
     svc_rows = ""
@@ -449,27 +488,7 @@ def render_page(health):
         dot = '<span class="dot green"></span>' if s["running"] else '<span class="dot red"></span>'
         svc_rows += f'<div class="svc">{dot} {s["name"]}</div>'
 
-    # RAID section
-    progress_html = ""
-    if raid_pct is not None:
-        progress_html = f"""
-            <div class="stat">
-                <span class="label">Progress</span>
-                <span>
-                    <div class="bar" style="width:100px"><div class="fill" style="width:{raid_pct:.1f}%;background:#ff9800"></div></div>
-                    <span class="pct">{raid_pct:.1f}%</span>
-                </span>
-            </div>"""
-    raid_html = f"""
-        <div class="card">
-            <h2>RAID 5</h2>
-            <div class="stat">
-                <span class="label">Status</span>
-                <span class="value" style="color:{raid_color}">{raid_status}</span>
-            </div>
-            {progress_html}
-            <div class="detail"><code>{html.escape(raid_detail)}</code></div>
-        </div>"""
+    raid_html = raid_card_html(health)
 
     page = f"""<!DOCTYPE html>
 <html lang="en">
@@ -582,7 +601,7 @@ td {{ padding: 6px 8px; border-bottom: 1px solid #1a1a2e; font-size: 0.9em; }}
     <div class="card">
         <h2>Services</h2>
         <div style="margin-top:8px">{svc_rows}</div>
-        <div class="backup">Last backup: {html.escape(last_backup)}</div>
+        {last_backup_html(health)}
     </div>
 </div>
 <div class="footer">DNS-345 &middot; Debian Bookworm &middot; Kernel {html.escape(run('uname -r'))} &middot; Auto-refresh 30s</div>
