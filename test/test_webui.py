@@ -160,5 +160,52 @@ class LegacyTests(unittest.TestCase):
                 json.dumps(payload, allow_nan=False)
 
 
+class BannerTests(unittest.TestCase):
+    def test_banner_ok(self):
+        out = webui.health_banner_html(health_of(state()))
+        self.assertIn("OK", out)
+        self.assertNotIn("<li", out)
+
+    def test_banner_lists_non_ok_sorted_by_severity(self):
+        checks = {"space./": check("warn", None, "87 % utilisés"),
+                  "raid": check("crit", raid_value("degraded"), "md0 degraded"),
+                  "scrub": check("unknown", None, "aucun scrub observé"),
+                  "clock": check("ok", None, "horloge OK")}
+        out = webui.health_banner_html(health_of(state(status="crit", checks=checks)))
+        self.assertEqual(out.count("<li"), 3)
+        for text in ("space./", "87 % utilisés", "raid", "md0 degraded", "scrub",
+                     "aucun scrub observé"):
+            self.assertIn(text, out)
+        self.assertNotIn("horloge OK", out)
+        self.assertLess(out.index("md0 degraded"), out.index("aucun scrub observé"))
+        self.assertLess(out.index("aucun scrub observé"), out.index("87 % utilisés"))
+
+    def test_banner_escapes_detail(self):
+        checks = {"<b>x</b>": check("warn", None, "<script>alert(1)</script>")}
+        out = webui.health_banner_html(health_of(state(status="warn", checks=checks)))
+        self.assertIn("&lt;script&gt;", out)
+        self.assertIn("&lt;b&gt;x&lt;/b&gt;", out)
+        self.assertNotIn("<script>", out)
+        self.assertNotIn("<b>x", out)
+
+    def test_banner_unknown_state_says_why(self):
+        out = webui.health_banner_html(webui.load_health(None, NOW))
+        self.assertIn("état du collecteur absent ou périmé", out)
+        stale = webui.health_banner_html(health_of(state(generated_at=NOW - 901)))
+        self.assertIn("état du collecteur absent ou périmé", stale)
+
+    def test_banner_status_whitelisted(self):
+        h = {"status": '"><script>', "age": 0, "checks": {"x": {"status": "évil\"", "detail": 3}}}
+        out = webui.health_banner_html(h)
+        self.assertNotIn("<script>", out)
+        self.assertNotIn('évil"', out)
+        self.assertIn('class="health health-unknown"', out)
+
+    def test_banner_malformed_checks_never_raise(self):
+        for checks in ([], {"a": None}, {"a": {"status": ["crit"], "detail": None}}):
+            with self.subTest(checks=checks):
+                webui.health_banner_html({"status": "warn", "age": 0, "checks": checks})
+
+
 if __name__ == "__main__":
     unittest.main()

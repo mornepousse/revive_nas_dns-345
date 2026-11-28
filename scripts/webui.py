@@ -317,6 +317,45 @@ def api_payload(live, health):
     return payload
 
 
+_SEVERITY = {"ok": 0, "warn": 1, "unknown": 2, "crit": 3}   # même ordre que nas_health
+
+
+def _status(x):
+    """Statut passé par liste blanche : sert de classe CSS, jamais interpolé tel quel."""
+    return x if isinstance(x, str) and x in HEALTH_STATUSES else "unknown"
+
+
+def health_banner_html(health):
+    """Bandeau de synthèse : statut global, puis les contrôles non ok, du plus
+    grave au moins grave. Tout texte venu de state.json est échappé."""
+    status = _status(health.get("status"))
+    lines = []
+    if not health_fresh(health):
+        lines.append('<p class="health-why">état du collecteur absent ou périmé</p>')
+    checks = health.get("checks")
+    items = []
+    for name, c in (checks.items() if isinstance(checks, dict) else ()):
+        if not isinstance(c, dict):
+            continue
+        st = _status(c.get("status"))
+        if st == "ok":
+            continue
+        detail = c.get("detail")
+        items.append((-_SEVERITY[st], str(name), st,
+                      detail if isinstance(detail, str) else ""))
+    if items:
+        lines.append("<ul>")
+        for _, name, st, detail in sorted(items):
+            lines.append(f'<li class="sev-{st}"><span class="sev">{st.upper()}</span> '
+                         f'<code>{html.escape(name)}</code> {html.escape(detail)}</li>')
+        lines.append("</ul>")
+    body = "\n    ".join(lines)
+    return (f'<div class="health health-{status}">\n'
+            f'    <div class="health-head">Santé : '
+            f'<span class="health-status">{status.upper()}</span></div>\n'
+            f'    {body}\n</div>')
+
+
 def pct_to_int(pct_str):
     try:
         return int(pct_str.replace("%", ""))
@@ -466,10 +505,25 @@ td {{ padding: 6px 8px; border-bottom: 1px solid #1a1a2e; font-size: 0.9em; }}
 .svc {{ display: inline-block; margin-right: 20px; margin-bottom: 4px; }}
 .backup {{ color: #888; font-size: 0.85em; margin-top: 10px; }}
 .footer {{ text-align: center; color: #555; margin-top: 20px; font-size: 0.8em; }}
+.health {{ background: #16213e; border-radius: 12px; padding: 16px 20px; margin-bottom: 16px; border-left: 6px solid #999; }}
+.health-head {{ font-size: 1.1em; font-weight: bold; }}
+.health-why {{ color: #888; margin-top: 8px; }}
+.health ul {{ list-style: none; margin-top: 10px; }}
+.health li {{ margin-bottom: 4px; font-size: 0.9em; }}
+.health code {{ color: #aaa; }}
+.sev {{ display: inline-block; min-width: 5em; font-weight: bold; font-size: 0.85em; }}
+.health-ok {{ border-left-color: #4caf50; }}
+.health-warn {{ border-left-color: #ff9800; }}
+.health-crit {{ border-left-color: #f44336; }}
+.health-ok .health-status, .sev-ok .sev {{ color: #4caf50; }}
+.health-warn .health-status, .sev-warn .sev {{ color: #ff9800; }}
+.health-crit .health-status, .sev-crit .sev {{ color: #f44336; }}
+.health-unknown .health-status, .sev-unknown .sev {{ color: #999; }}
 </style>
 </head>
 <body>
 <h1>{html.escape(hostname)} <span>{' / '.join(ips)}</span></h1>
+{health_banner_html(health)}
 <div class="grid">
     <div class="card">
         <h2>System</h2>
