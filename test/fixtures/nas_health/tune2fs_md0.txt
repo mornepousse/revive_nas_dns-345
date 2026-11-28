@@ -44,7 +44,7 @@ Required extra isize:     32
 Desired extra isize:      32
 Journal inode:            8
 Default directory hash:   half_md4
-Directory Hash Seed:      fbada413-b87c-418c-830f-cc0452af1075
+Directory Hash Seed:      00000000-0000-0000-0000-000000000000
 Journal backup:           inode blocks
 Checksum type:            crc32c
 Checksum:                 0x98b973e0

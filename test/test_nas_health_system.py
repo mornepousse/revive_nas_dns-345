@@ -183,5 +183,36 @@ class TestClockNotify(unittest.TestCase):
         self.assertNotIn("example.invalid", repr(chk))
 
 
+class TestReviewFixes(unittest.TestCase):
+    # I6 : dmesg vide
+    def test_ata_empty_dmesg_none(self):
+        self.assertIsNone(count_ata_errors(""))
+        self.assertIsNone(count_ata_errors("  \n\t\n"))
+
+    # M2 : / absent de mounts = lecture illisible
+    def test_filesystems_root_absent_unknown(self):
+        mounts = {k: v for k, v in parse_mounts(MOUNTS_TXT).items() if k != "/"}
+        chk = eval_filesystems(mounts, {"/": 0, "/srv/data": 0}, REQUIRED, NOW)
+        self.assertEqual(chk["status"], "unknown")
+
+    def test_filesystems_empty_mounts_unknown(self):
+        chk = eval_filesystems({}, {"/": 0, "/srv/data": 0}, REQUIRED, NOW)
+        self.assertEqual(chk["status"], "unknown")
+
+    # M4 : rien à contrôler n'est pas « ok »
+    def test_filesystems_required_empty_unknown(self):
+        chk = eval_filesystems(parse_mounts(MOUNTS_TXT), {}, [], NOW)
+        self.assertEqual(chk["status"], "unknown")
+
+
+class TestFixturesScrubbed(unittest.TestCase):
+    def test_no_uuid_left_in_fixtures(self):
+        import re
+        rx = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+        for name in sorted(os.listdir(FIX)):
+            for u in rx.findall(fixture(name)):
+                self.assertEqual(u, "00000000-0000-0000-0000-000000000000", name)
+
+
 if __name__ == "__main__":
     unittest.main()

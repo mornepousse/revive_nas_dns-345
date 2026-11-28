@@ -341,7 +341,7 @@
 [    8.025115] EXT4-fs (sda1): mounting ext3 file system using the ext4 subsystem
 [    8.482381] EXT4-fs (sda1): 2 orphan inodes deleted
 [    8.488133] EXT4-fs (sda1): recovery complete
-[    8.645288] EXT4-fs (sda1): mounted filesystem ba05c66e-9fe0-4d79-b29b-57c1c3338825 r/w with ordered data mode. Quota mode: none.
+[    8.645288] EXT4-fs (sda1): mounted filesystem 00000000-0000-0000-0000-000000000000 r/w with ordered data mode. Quota mode: none.
 [   11.534299] gpio-fan gpio_fan: GPIO fan initialized
 [   11.555490] input: gpio_keys as /devices/platform/gpio_keys/input/input0
 [   11.905628] sd 0:0:0:0: Attached scsi generic sg0 type 0
@@ -360,7 +360,7 @@
 [   13.911779] md/raid:md0: device sda2 operational as raid disk 0
 [   14.035837] md/raid:md0: raid level 5 active with 4 out of 4 devices, algorithm 2
 [   14.255487] md0: detected capacity change from 0 to 5834609664
-[   15.143580] EXT4-fs (sda1): re-mounted ba05c66e-9fe0-4d79-b29b-57c1c3338825 r/w. Quota mode: none.
+[   15.143580] EXT4-fs (sda1): re-mounted 00000000-0000-0000-0000-000000000000 r/w. Quota mode: none.
 [   33.290410] EXT4-fs (md0): mounted filesystem 00000000-0000-0000-0000-000000000000 r/w with ordered data mode. Quota mode: none.
 [   33.489901] Adding 524284k swap on /swapfile.  Priority:-2 extents:14 across:1678048k FS
 [   37.619280] mv643xx_eth_port mv643xx_eth_port.0 eth0: link up, 1000 Mb/s, full duplex, flow control disabled

@@ -438,9 +438,12 @@ def parse_tune2fs_errors(text):
 
 
 def eval_filesystems(mounts, errors: dict, required: list, now: int) -> dict:
-    if mounts is None:
+    # « / » est toujours monté : s'il manque, la lecture de /proc/mounts a échoué.
+    if mounts is None or "/" not in mounts:
         return make_check("unknown", None, "/proc/mounts illisible", now)
-    statuses, notes, value = ["ok"], [], {}
+    if not required:
+        return make_check("unknown", None, "aucun montage à contrôler", now)
+    statuses, notes, value = [], [], {}
     for point in list(dict.fromkeys(list(required) + list(errors))):
         n = errors.get(point)
         info = mounts.get(point)
@@ -452,6 +455,7 @@ def eval_filesystems(mounts, errors: dict, required: list, now: int) -> dict:
             continue
         ro = "ro" in info["options"]
         value[point] = {"device": info["device"], "ro": ro, "errors": n}
+        statuses.append("ok")
         if ro:
             statuses.append("crit")
             notes.append(f"{point} en lecture seule")
@@ -468,8 +472,8 @@ _ATA_ERROR = re.compile(r"\bata\d+(?:\.\d+)?: exception Emask|\bI/O error, dev \
 
 
 def count_ata_errors(dmesg):
-    """Lignes d'erreur ATA ou d'E/S bloc du noyau ; None si dmesg illisible."""
-    if dmesg is None:
+    """Lignes d'erreur ATA ou d'E/S bloc du noyau ; None si dmesg illisible ou vide."""
+    if dmesg is None or not dmesg.strip():
         return None
     return sum(1 for line in dmesg.splitlines() if _ATA_ERROR.search(line))
 
