@@ -169,6 +169,10 @@ def get_network():
 HEALTH_STATE = "/var/lib/nas-health/state.json"
 STATE_MAX_AGE = 900       # s : au-delà, l'état servi est périmé
 FUTURE_TOLERANCE = 60     # s : un generated_at plus loin dans le futur = horloge fausse
+# s : âge max d'une température SMART servie = période coûteuse (1 h) + 15 min.
+# Un disque en veille garde son relevé précédent jusqu'à 24 h : sa température,
+# elle, n'est plus présentée comme actuelle au-delà de cette borne.
+SMART_TEMP_MAX_AGE = 4500
 HEALTH_STATUSES = ("ok", "warn", "crit", "unknown")
 SMART_DEVICES = ["sda", "sdb", "sdc", "sdd"]
 _LEGACY_RAID = {"clean": "OK", "degraded": "DEGRADED", "inactive": "DEGRADED",
@@ -258,10 +262,17 @@ def _str(x):
     return x if isinstance(x, str) else ""
 
 
-def legacy_smart(health, devices):
+def _temp_current(c, now):
+    """Le relevé du contrôle date-t-il d'au plus SMART_TEMP_MAX_AGE s ?"""
+    at = c.get("checked_at") if c else None
+    return _is_int(at) and -FUTURE_TOLERANCE <= int(now) - at <= SMART_TEMP_MAX_AGE
+
+
+def legacy_smart(health, devices, now):
     """Une entrée par disque, toujours (ha-monitoring.yaml prend `first`).
-    Un état périmé ou un contrôle unknown donne health "?" et des champs vides :
-    aucune température périmée n'est présentée comme actuelle."""
+    Un état périmé ou un contrôle unknown donne health "?" et des champs vides.
+    temp seule est vidée si checked_at n'est pas un entier, est dans le futur
+    au-delà de FUTURE_TOLERANCE ou a plus de SMART_TEMP_MAX_AGE s."""
     out = []
     for dev in devices:
         c = _fresh_check(health, f"smart.{dev}")
@@ -272,6 +283,8 @@ def legacy_smart(health, devices):
                  else "?"}
         for key in ("temp", "hours", "realloc", "pending", "offline_unc", "crc"):
             entry[key] = _str(v.get(key))
+        if not _temp_current(c, now):
+            entry["temp"] = ""
         out.append(entry)
     return out
 
@@ -310,11 +323,11 @@ def raid_progress(health):
     return pct if 0 <= pct <= 100 else None
 
 
-def api_payload(live, health):
+def api_payload(live, health, now):
     """Charge de /api/status : mesures live + clés héritées tirées de l'état."""
     payload = dict(live)
     payload["raid"] = legacy_raid(health)
-    payload["smart"] = legacy_smart(health, SMART_DEVICES)
+    payload["smart"] = legacy_smart(health, SMART_DEVICES, now)
     payload["disks"] = legacy_disks(health)
     payload["last_backup"] = legacy_last_backup(health)
     payload["health"] = {"status": health.get("status", "unknown"), "age": health.get("age"),
@@ -431,7 +444,7 @@ def last_backup_html(health):
     return f'<div class="backup">Last backup: {_esc(legacy_last_backup(health))}</div>'
 
 
-def render_page(health):
+def render_page(health, now):
     hostname, ips = get_network()
     uptime = get_uptime()
     load1, load5, load15 = get_load()
@@ -439,9 +452,9 @@ def render_page(health):
     temps = get_temperatures()
     fan = get_fan()
     disks = get_disks()
-    smart = legacy_smart(health, SMART_DEVICES)
+    smart = legacy_smart(health, SMART_DEVICES, now)
     services = get_services()
-    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    date_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now))
 
     # Temp colors helper
     def _temp_style(t, warn=45, crit=55):
@@ -579,7 +592,7 @@ td {{ padding: 6px 8px; border-bottom: 1px solid #1a1a2e; font-size: 0.9em; }}
         </div>
         <div class="stat">
             <span class="label">Date</span>
-            <span class="value" style="font-size:0.9em">{now}</span>
+            <span class="value" style="font-size:0.9em">{date_str}</span>
         </div>
     </div>
 
@@ -613,7 +626,8 @@ td {{ padding: 6px 8px; border-bottom: 1px solid #1a1a2e; font-size: 0.9em; }}
 class DashboardHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/" or self.path == "/index.html":
-            content = render_page(read_health(int(time.time()))).encode()
+            now = int(time.time())
+            content = render_page(read_health(now), now).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", len(content))
@@ -630,7 +644,8 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
                 "memory": {"total": mem_total, "used": mem_used, "pct": mem_pct},
                 "services": get_services(),
             }
-            data = json.dumps(api_payload(live, read_health(int(time.time()))))
+            now = int(time.time())
+            data = json.dumps(api_payload(live, read_health(now), now))
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()

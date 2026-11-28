@@ -47,7 +47,7 @@ def state(status="ok", generated_at=NOW - 60, checks=None):
         checks = {"raid": check("ok", raid_value()),
                   "space./srv/data": check("ok", {"pct": 40, "total": 4000, "avail": 2400}),
                   "rootfs_backup": check("ok", NOW - 86400, "dernière sauvegarde il y a 1 j")}
-        for i, dev in enumerate(DEVICES):
+        for i, dev in enumerate(DEVICES, NOW):
             checks[f"smart.{dev}"] = check("ok", smart_value(temp=30 + i))
     return {"version": 1, "generated_at": generated_at, "status": status, "checks": checks,
             "memo": {}}
@@ -105,8 +105,8 @@ class LegacyTests(unittest.TestCase):
         self.assertEqual(webui.legacy_raid(health_of(unknown)), "UNKNOWN")
 
     def test_smart_entries_keep_dev_health_temp(self):
-        smart = webui.legacy_smart(health_of(state()), DEVICES)
-        self.assertEqual([s["dev"] for s in smart], DEVICES)
+        smart = webui.legacy_smart(health_of(state()), DEVICES, NOW)
+        self.assertEqual([s["dev"] for s in smart], DEVICES, NOW)
         for s in smart:
             self.assertEqual(s["health"], "OK")
             int(s["temp"])
@@ -114,7 +114,7 @@ class LegacyTests(unittest.TestCase):
                 self.assertIsInstance(s[key], str)
 
     def test_stale_smart_has_no_temp(self):
-        smart = webui.legacy_smart(health_of(state(generated_at=NOW - 901)), DEVICES)
+        smart = webui.legacy_smart(health_of(state(generated_at=NOW - 901)), DEVICES, NOW)
         for s in smart:
             self.assertEqual(s["health"], "?")
             self.assertEqual(s["temp"], "")
@@ -124,14 +124,14 @@ class LegacyTests(unittest.TestCase):
                  "pending": None, "offline_unc": None, "crc": None}
         checks = {"smart.sda": check("warn", value), "smart.sdb": check("crit", smart_value(
             health="FAILED"))}
-        smart = webui.legacy_smart(health_of(state(checks=checks)), DEVICES)
+        smart = webui.legacy_smart(health_of(state(checks=checks)), DEVICES, NOW)
         self.assertEqual(smart[0], {"dev": "sda", "health": "?", "temp": "", "hours": "",
                                     "realloc": "", "pending": "", "offline_unc": "", "crc": ""})
         self.assertEqual(smart[1]["health"], "FAIL")
         self.assertEqual(smart[2]["health"], "?")  # contrôle absent
 
     def test_payload_keeps_legacy_keys(self):
-        payload = webui.api_payload(dict(LIVE), health_of(state()))
+        payload = webui.api_payload(dict(LIVE), health_of(state()), NOW)
         self.assertLessEqual(LEGACY, set(payload))
         self.assertLessEqual({"health", "disks", "last_backup"}, set(payload))
         self.assertEqual(payload["raid"], "OK")
@@ -156,8 +156,8 @@ class LegacyTests(unittest.TestCase):
             with self.subTest(checks=checks):
                 h = health_of(state(checks=checks))
                 self.assertEqual(webui.legacy_raid(h), "UNKNOWN")
-                self.assertEqual(len(webui.legacy_smart(h, DEVICES)), 4)
-                payload = webui.api_payload(dict(LIVE), h)
+                self.assertEqual(len(webui.legacy_smart(h, DEVICES, NOW)), 4)
+                payload = webui.api_payload(dict(LIVE), h, NOW)
                 json.dumps(payload, allow_nan=False)
 
 
@@ -209,6 +209,44 @@ class BannerTests(unittest.TestCase):
 
 XSS = "<img src=x onerror=alert(1)>"
 XSS_ESC = "&lt;img src=x onerror=alert(1)&gt;"
+
+
+class SmartTempAgeTests(unittest.TestCase):
+    """Température servie seulement si checked_at a au plus SMART_TEMP_MAX_AGE s."""
+
+    def smart_at(self, checked_at):
+        checks = {"smart.sda": check("ok", smart_value(temp=33), at=checked_at)}
+        return webui.legacy_smart(health_of(state(checks=checks)), ["sda"], NOW)[0]
+
+    def test_max_age_value(self):
+        self.assertEqual(webui.SMART_TEMP_MAX_AGE, 4500)
+
+    def test_recent_reading_temp_served(self):
+        self.assertEqual(self.smart_at(NOW - 4400)["temp"], "33")
+
+    def test_old_reading_temp_empty_health_kept(self):
+        s = self.smart_at(NOW - 4600)
+        self.assertEqual(s["temp"], "")
+        self.assertEqual(s["health"], "OK")
+        self.assertEqual(s["hours"], "20000")
+        self.assertEqual(s["realloc"], "0")
+
+    def test_non_int_checked_at_temp_empty(self):
+        for at in ("hier", None, True, 1.5e9):
+            with self.subTest(checked_at=at):
+                s = self.smart_at(at)
+                self.assertEqual(s["temp"], "")
+                self.assertEqual(s["health"], "OK")
+
+    def test_future_checked_at_temp_empty(self):
+        self.assertEqual(self.smart_at(NOW + 61)["temp"], "")
+        self.assertEqual(self.smart_at(NOW + 3600)["temp"], "")
+        self.assertEqual(self.smart_at(NOW + 60)["temp"], "33")
+
+    def test_payload_applies_rule(self):
+        checks = {"smart.sda": check("ok", smart_value(temp=33), at=NOW - 4600)}
+        payload = webui.api_payload(dict(LIVE), health_of(state(checks=checks)), NOW)
+        self.assertEqual(payload["smart"][0]["temp"], "")
 
 
 class RenderPiecesTests(unittest.TestCase):
