@@ -1,0 +1,13 @@
+/dev/sda1 / ext3 rw,noatime 0 0
+sysfs /sys sysfs rw,nosuid,nodev,noexec,relatime 0 0
+none /proc proc rw,nosuid,nodev,noexec,relatime 0 0
+tmpfs /run tmpfs rw,nosuid,noexec,relatime,size=49868k,mode=755 0 0
+tmpfs /run/lock tmpfs rw,nosuid,nodev,noexec,relatime,size=5120k 0 0
+securityfs /sys/kernel/security securityfs rw,relatime 0 0
+devtmpfs /dev devtmpfs rw,nosuid,relatime,size=10240k,nr_inodes=62128,mode=755 0 0
+tmpfs /dev/shm tmpfs rw,nosuid,nodev,noexec,relatime,size=99720k 0 0
+devpts /dev/pts devpts rw,nosuid,noexec,relatime,gid=5,mode=600,ptmxmode=000 0 0
+tmpfs /tmp tmpfs rw,relatime 0 0
+/dev/md0 /srv/data ext4 rw,noatime,stripe=384 0 0
+rpc_pipefs /run/rpc_pipefs rpc_pipefs rw,relatime 0 0
+nfsd /proc/fs/nfsd nfsd rw,relatime 0 0

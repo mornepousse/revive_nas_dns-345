@@ -1,0 +1,50 @@
+tune2fs 1.47.0 (5-Feb-2023)
+Filesystem volume name:   data
+Last mounted on:          /srv/data
+Filesystem UUID:          00000000-0000-0000-0000-000000000000
+Filesystem magic number:  0xEF53
+Filesystem revision #:    1 (dynamic)
+Filesystem features:      has_journal ext_attr resize_inode dir_index filetype needs_recovery extent 64bit flex_bg sparse_super large_file huge_file dir_nlink extra_isize metadata_csum
+Filesystem flags:         unsigned_directory_hash 
+Default mount options:    user_xattr acl
+Filesystem state:         clean
+Errors behavior:          Remount read-only
+Filesystem OS type:       Linux
+Inode count:              182337536
+Block count:              729326208
+Reserved block count:     36466310
+Overhead clusters:        11732962
+Free blocks:              580681057
+Free inodes:              182335155
+First block:              0
+Block size:               4096
+Fragment size:            4096
+Group descriptor size:    64
+Reserved GDT blocks:      1024
+Blocks per group:         32768
+Fragments per group:      32768
+Inodes per group:         8192
+Inode blocks per group:   512
+RAID stride:              128
+RAID stripe width:        384
+Flex block group size:    16
+Filesystem created:       Thu Jan  1 01:03:32 1970
+Last mount time:          Sun Nov  1 18:17:19 2026
+Last write time:          Sun Nov  1 18:17:19 2026
+Mount count:              15
+Maximum mount count:      -1
+Last checked:             Thu Jan  1 01:03:32 1970
+Check interval:           0 (<none>)
+Lifetime writes:          105 GB
+Reserved blocks uid:      0 (user root)
+Reserved blocks gid:      0 (group root)
+First inode:              11
+Inode size:	          256
+Required extra isize:     32
+Desired extra isize:      32
+Journal inode:            8
+Default directory hash:   half_md4
+Directory Hash Seed:      fbada413-b87c-418c-830f-cc0452af1075
+Journal backup:           inode blocks
+Checksum type:            crc32c
+Checksum:                 0x98b973e0
