@@ -1,0 +1,7 @@
+# Sauvegarde hebdomadaire du rootfs vers /srv/data/.nas-rootfs (md0).
+# Source : scripts/nas/backup-rootfs.cron du dépôt. Voir /usr/local/sbin/backup-rootfs.sh.
+#
+# Mercredi 3 h 30 : loin du scrub du 1er dimanche et de la réplication de 5 h 30.
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+30 3 * * 3 root /usr/local/sbin/backup-rootfs.sh >> /var/log/backup-rootfs.log 2>&1
