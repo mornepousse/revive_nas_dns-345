@@ -9,7 +9,7 @@
 # compilation du device tree, et cohérence entre le README et le contenu du repo.
 #
 # Usage:
-#   host_checks.sh            -> phase rapide (portes 1 à 6)
+#   host_checks.sh            -> phase rapide (portes 1 à 6 et 8)
 #   host_checks.sh --strict   -> portes supplémentaires du mode complet (porte 7)
 
 set -uo pipefail
@@ -172,5 +172,16 @@ for t in test/unit_*.sh; do
   fi
 done
 [ "$UNIT_FAILED" -eq 0 ] && good "tests unitaires OK"
+
+# ----------------------------------------------------------------- porte 8
+# Dépôt public : aucun webhook, clé privée, mot de passe/jeton littéral ni IPv4
+# publique dans un fichier suivi (liste blanche de résolveurs dans le script).
+note "8. aucun secret dans les fichiers suivis"
+if python3 -B test/secret_scan.py; then
+  good "aucun secret suivi"
+else
+  err "secret(s) ou IPv4 publique(s) dans des fichiers suivis"
+  rc=1
+fi
 
 exit "$rc"

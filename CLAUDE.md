@@ -25,6 +25,7 @@ Les portes de `test/host_checks.sh` :
 | 5 | tout chemin `scripts/…`, `tftp/…`, `boot/…`, `test/…`, `images/…` cité par le README existe | fast |
 | 6 | tests unitaires `test/unit_*.sh` (logique pure, sans matériel) | fast |
 | 7 | `shellcheck -S warning` | full |
+| 8 | aucun secret suivi : webhook, clé privée, mot de passe/jeton, IPv4 publique | fast |
 
 `shellcheck` et `dtc` (`device-tree-compiler`) sont **requis** : leur absence est
 un échec, pas un skip.
