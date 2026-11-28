@@ -16,6 +16,7 @@ from nas_health import (  # noqa: E402
     eval_raid,
     eval_scrub,
     parse_dmesg_check_done,
+    parse_dmesg_check_interrupted,
     parse_mdstat,
     update_scrub_memo,
 )
@@ -189,6 +190,79 @@ class TestScrub(unittest.TestCase):
     def test_eval_scrub_never_long_observation_warn(self):
         m = {"observing_since": NOW - 41 * DAY, "in_check": False, "last_completed": None}
         self.assertEqual(eval_scrub(m, NOW, 40)["status"], "warn")
+
+
+class TestReviewFixes(unittest.TestCase):
+    # I1 : scrub annulé
+    def test_dmesg_check_interrupted(self):
+        d = ("[ 10.0] md: md0: data-check interrupted.\n"
+             "[ 50.0] md: md0: data-check interrupted.\n[ 60.0] md: md1: data-check interrupted.\n")
+        self.assertEqual(parse_dmesg_check_interrupted(d, btime=1000), 1050)
+
+    def test_dmesg_check_interrupted_none(self):
+        self.assertIsNone(parse_dmesg_check_interrupted(fixture("dmesg_boot.txt"), btime=1000))
+        self.assertIsNone(parse_dmesg_check_interrupted(None, btime=1000))
+
+    def test_interrupted_transition_not_recorded(self):
+        m = {"observing_since": 10, "in_check": True, "last_completed": 50}
+        m2 = update_scrub_memo(m, "idle", "check", None, 1000, 900)
+        self.assertEqual(m2["last_completed"], 50)
+        self.assertFalse(m2["in_check"])
+
+    def test_interrupted_older_than_done_recorded(self):
+        m = {"observing_since": 10, "in_check": True, "last_completed": 50}
+        m2 = update_scrub_memo(m, "idle", "check", 950, 1000, 900)
+        self.assertEqual(m2["last_completed"], 1000)
+
+    # I2 : last_sync_action vaut « none » après un boot
+    def test_reboot_during_check_not_recorded(self):
+        m = {"observing_since": 10, "in_check": True, "last_completed": None}
+        m2 = update_scrub_memo(m, "idle", "none", None, 1000)
+        self.assertIsNone(m2["last_completed"])
+        self.assertFalse(m2["in_check"])
+
+    # I7 : mémo mal typé
+    def test_memo_bad_types_replaced(self):
+        m = {"observing_since": None, "in_check": "yes", "last_completed": "5"}
+        m2 = update_scrub_memo(m, "idle", "idle", None, 1000)
+        self.assertEqual(m2, {"observing_since": 1000, "in_check": False, "last_completed": None})
+
+    def test_memo_bool_is_not_epoch(self):
+        m = {"observing_since": True, "in_check": False, "last_completed": False}
+        m2 = update_scrub_memo(m, "idle", "idle", None, 1000)
+        self.assertEqual(m2["observing_since"], 1000)
+        self.assertIsNone(m2["last_completed"])
+
+    # M5 : horodatages futurs
+    def test_future_last_completed_ignored(self):
+        m = {"observing_since": 10, "in_check": False, "last_completed": 1061}
+        self.assertIsNone(update_scrub_memo(m, "idle", "idle", None, 1000)["last_completed"])
+
+    def test_near_future_last_completed_kept(self):
+        m = {"observing_since": 10, "in_check": False, "last_completed": 1060}
+        self.assertEqual(update_scrub_memo(m, "idle", "idle", None, 1000)["last_completed"], 1060)
+
+    def test_future_dmesg_done_ignored(self):
+        m = {"observing_since": 10, "in_check": False, "last_completed": 500}
+        self.assertEqual(update_scrub_memo(m, "idle", "idle", 1061, 1000)["last_completed"], 500)
+
+    def test_eval_scrub_future_ignored(self):
+        m = {"observing_since": NOW - 5 * DAY, "in_check": False, "last_completed": NOW + 61}
+        self.assertEqual(eval_scrub(m, NOW, 40)["status"], "unknown")
+
+    # Frontières
+    def test_eval_scrub_exactly_40_days_ok(self):  # plan : « scrub > 40 j warn »
+        m = {"observing_since": NOW - 100 * DAY, "in_check": False, "last_completed": NOW - 40 * DAY}
+        self.assertEqual(eval_scrub(m, NOW, 40)["status"], "ok")
+        m["last_completed"] -= 1
+        self.assertEqual(eval_scrub(m, NOW, 40)["status"], "warn")
+
+    def test_eval_scrub_never_exactly_40_days_unknown(self):
+        m = {"observing_since": NOW - 40 * DAY, "in_check": False, "last_completed": None}
+        self.assertEqual(eval_scrub(m, NOW, 40)["status"], "unknown")
+
+    def test_mismatch_one_warn(self):
+        self.assertEqual(eval_raid(parse_mdstat(CLEAN), 1, NOW)["status"], "warn")
 
 
 if __name__ == "__main__":

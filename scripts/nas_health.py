@@ -192,33 +192,71 @@ def eval_raid(md, mismatch_cnt, now: int) -> dict:
     return make_check(worst(statuses), value, ", ".join(dict.fromkeys(notes)), now)
 
 
-def parse_dmesg_check_done(dmesg, btime: int, array: str = "md0"):
-    """Epoch de la dernière ligne « md: <array>: data-check done. », ou None.
-
-    L'horodatage dmesg est relatif au boot ; btime vient de /proc/stat.
-    """
-    rx = re.compile(r"^\[\s*(\d+(?:\.\d+)?)\]\s+md: " + re.escape(array) + r": data-check done\.",
-                    re.MULTILINE)
+def _dmesg_last_md_event(dmesg, btime: int, array: str, event: str):
+    rx = re.compile(r"^\[\s*(\d+(?:\.\d+)?)\]\s+md: " + re.escape(array)
+                    + r": data-check " + event + r"\.", re.MULTILINE)
     found = rx.findall(dmesg or "")
     if not found:
         return None
     return int(btime + float(found[-1]))
 
 
-def update_scrub_memo(memo, sync_action, last_sync_action, dmesg_done, now: int) -> dict:
+def parse_dmesg_check_done(dmesg, btime: int, array: str = "md0"):
+    """Epoch de la dernière ligne « md: <array>: data-check done. », ou None.
+
+    L'horodatage dmesg est relatif au boot ; btime vient de /proc/stat.
+    """
+    return _dmesg_last_md_event(dmesg, btime, array, "done")
+
+
+def parse_dmesg_check_interrupted(dmesg, btime: int, array: str = "md0"):
+    """Epoch de la dernière ligne « md: <array>: data-check interrupted. », ou None."""
+    return _dmesg_last_md_event(dmesg, btime, array, "interrupted")
+
+
+# Tolérance avant de tenir un horodatage pour « dans le futur » (horloge qui saute).
+FUTURE_TOLERANCE_S = 60
+
+
+def _is_epoch(x) -> bool:
+    """Un entier, pas un booléen (bool est une sous-classe d'int)."""
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
+def _past_epoch(x, now: int):
+    """x s'il est un entier pas plus de FUTURE_TOLERANCE_S après now, sinon None."""
+    return x if _is_epoch(x) and x <= now + FUTURE_TOLERANCE_S else None
+
+
+def update_scrub_memo(memo, sync_action, last_sync_action, dmesg_done, now: int,
+                      dmesg_interrupted=None) -> dict:
     """Nouveau mémo de scrub (l'argument n'est pas modifié).
 
+    `sync_action` = sysfs `md/sync_action` lu à ce passage ;
+    `last_sync_action` = sysfs `md/last_sync_action`, `none` après un boot.
     Un scrub terminé n'est retenu que si le collecteur l'a vu tourner
-    (in_check) puis a observé la transition check -> idle. Une fin datée par
-    dmesg plus récente que la mémoire l'emporte. sync_action None (illisible) :
-    in_check inchangé.
+    (in_check) puis a observé la transition check -> idle, et que dmesg ne
+    montre pas d'interruption plus récente que le dernier « done ». Une fin
+    datée par dmesg plus récente que la mémoire l'emporte. sync_action None
+    (illisible) : in_check inchangé.
+
+    Mémo mal typé (state.json abîmé) : chaque champ invalide reprend sa valeur
+    par défaut. Un horodatage à plus de FUTURE_TOLERANCE_S dans le futur est
+    ignoré.
     """
-    m = {"observing_since": now, "in_check": False, "last_completed": None}
-    if memo:
-        m.update({k: memo[k] for k in m if k in memo})
+    memo = memo if isinstance(memo, dict) else {}
+    since = memo.get("observing_since")
+    m = {"observing_since": since if _is_epoch(since) else now,
+         "in_check": memo.get("in_check") is True,
+         "last_completed": _past_epoch(memo.get("last_completed"), now)}
+    dmesg_done = _past_epoch(dmesg_done, now)
+    dmesg_interrupted = _past_epoch(dmesg_interrupted, now)
     if sync_action is not None:
         if m["in_check"] and last_sync_action == "check" and sync_action == "idle":
-            m["last_completed"] = now
+            interrupted = dmesg_interrupted is not None and (
+                dmesg_done is None or dmesg_interrupted > dmesg_done)
+            if not interrupted:
+                m["last_completed"] = now
         m["in_check"] = sync_action == "check"
     if dmesg_done is not None and (m["last_completed"] is None or dmesg_done > m["last_completed"]):
         m["last_completed"] = dmesg_done
@@ -226,10 +264,11 @@ def update_scrub_memo(memo, sync_action, last_sync_action, dmesg_done, now: int)
 
 
 def eval_scrub(memo: dict, now: int, max_days: int) -> dict:
-    last = memo.get("last_completed")
+    last = _past_epoch(memo.get("last_completed"), now)
     limit = max_days * 86400
     if last is None:
-        since = memo.get("observing_since", now)
+        since = memo.get("observing_since")
+        since = since if _is_epoch(since) else now
         days = (now - since) // 86400
         if now - since > limit:
             return make_check("warn", None, f"aucun scrub vu en {days} j d'observation", now)
