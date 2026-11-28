@@ -69,11 +69,59 @@ rssh() { # commande distante ; stdin à rediriger explicitement par l'appelant
     ssh -o BatchMode=yes -o ConnectTimeout=10 "$HOST" "$@"
 }
 
+# remote_state <dest> : imprime « present » ou « absent ». Code 1, sans rien
+# imprimer, si ssh échoue (code 255 : connexion ratée) : une erreur ne doit
+# jamais passer pour une absence, qui ferait écraser le fichier sans sauvegarde.
+remote_state() {
+    rssh "test -e '$1'" </dev/null && _rs=0 || _rs=$?
+    case "$_rs" in
+        0) echo present ;;
+        1) echo absent ;;
+        *) echo "deploy: état de $1 illisible sur $HOST (code $_rs)" >&2; return 1 ;;
+    esac
+}
+
+# push_file <fichier_local> <dest> <mode> : copie en dest.deploy-tmp, vérifie
+# son sha256 côté NAS, puis chmod et mv (atomique). « cat > T » sort en 0 sur
+# un EOF prématuré (ssh coupé) : sans le contrôle, mv installerait un fichier
+# tronqué. En cas d'échec, T est supprimé et dest reste intact.
+push_file() {
+    _pf_sum=$(sha256sum < "$1") || return 1
+    _pf_sum=${_pf_sum%% *}
+    _pf_tmp="$2.deploy-tmp"
+    rssh "mkdir -p '$(dirname "$2")' && cat > '$_pf_tmp' \
+          && printf '%s  %s\n' '$_pf_sum' '$_pf_tmp' | sha256sum -c --quiet \
+          && chmod $3 '$_pf_tmp' && mv '$_pf_tmp' '$2' \
+          || { rm -f '$_pf_tmp'; exit 1; }" < "$1"
+}
+
+# daemon_notice <dest>... : avertit quand un fichier lu par un démon a changé.
+# Pas de relance automatique (décision de Mae) ; le reboot suffit aussi.
+# Le service de smartd s'appelle smartmontools sous Debian (voir README).
+daemon_notice() {
+    _dn_fan=0
+    _dn_smart=0
+    for _dn in "$@"; do
+        case "$_dn" in
+            /usr/local/bin/fan-control.sh|/etc/init.d/fan-control|/etc/default/fan-control) _dn_fan=1 ;;
+            /etc/smartd.conf) _dn_smart=1 ;;
+        esac
+    done
+    if [ "$_dn_fan" = 1 ]; then
+        echo "fan-control : fichiers changés, relancer « service fan-control restart » (ou au reboot)"
+    fi
+    if [ "$_dn_smart" = 1 ]; then
+        echo "smartd : fichiers changés, relancer « service smartmontools reload » (ou au reboot)"
+    fi
+    return 0
+}
+
 # show_diffs <entrées> : pour chaque entrée, diff -u entre la destination sur
 # le NAS et le fichier local, « nouveau » si absente. Lecture seule.
 show_diffs() {
     while read -r _sd_src _sd_dest _sd_mode _sd_once <&3; do
-        if ! rssh "test -e '$_sd_dest'" </dev/null; then
+        _sd_st=$(remote_state "$_sd_dest") || return 1
+        if [ "$_sd_st" = absent ]; then
             echo "== $_sd_dest : nouveau (depuis $_sd_src, mode $_sd_mode)"
             continue
         fi
@@ -131,7 +179,7 @@ done
 
 # ------------------------------------------------------------------ dry-run
 if [ "$DRY" -eq 1 ]; then
-    show_diffs "$ENTRIES"
+    show_diffs "$ENTRIES" || die "lecture du NAS interrompue"
     echo "== manifeste qui serait écrit dans $MANIFEST_DEST :"
     printf '%s\n' "$MANIFEST"
     exit 0
@@ -140,14 +188,18 @@ fi
 # -------------------------------------------------------------- déploiement
 BACKUP="/root/backup-deploy/$(date +%Y%m%d-%H%M%S)"
 changed=0
+CHANGED=""
 while read -r src dest mode once <&3; do
-    if rssh "test -e '$dest'" </dev/null; then
+    state=$(remote_state "$dest") || die "arrêt : état de $dest inconnu"
+    if [ "$state" = present ]; then
         if [ -n "$once" ]; then
             echo "= $dest : présent, entrée once, laissé tel quel"
             continue
         fi
         lsum=$(sha256sum < "$src"); lsum=${lsum%% *}
-        rsum=$(rssh "sha256sum < '$dest'" </dev/null); rsum=${rsum%% *}
+        rsum=$(rssh "sha256sum < '$dest'" </dev/null) || rsum=""
+        rsum=${rsum%% *}
+        [ -n "$rsum" ] || die "sha256 de $dest illisible sur $HOST"
         rmode=$(rssh "stat -c %a '$dest'" </dev/null)
         if [ "$lsum" = "$rsum" ] && [ "$rmode" = "${mode#0}" ]; then
             echo "= $dest : identique"
@@ -159,9 +211,9 @@ while read -r src dest mode once <&3; do
     else
         echo "+ $dest : nouveau"
     fi
-    rssh "mkdir -p '$(dirname "$dest")' && cat > '$dest.deploy-tmp' && chmod $mode '$dest.deploy-tmp' && mv '$dest.deploy-tmp' '$dest'" < "$src" \
-        || die "écriture de $dest impossible"
+    push_file "$src" "$dest" "$mode" || die "écriture de $dest impossible (transfert vérifié en échec)"
     changed=$((changed + 1))
+    CHANGED="$CHANGED $dest"
 done 3<<EOF
 $ENTRIES
 EOF
@@ -170,11 +222,16 @@ current=$(rssh "cat $MANIFEST_DEST 2>/dev/null" </dev/null || true)
 if [ "$current" = "$MANIFEST" ]; then
     echo "= $MANIFEST_DEST : identique"
 else
-    printf '%s\n' "$MANIFEST" | rssh "mkdir -p '$(dirname "$MANIFEST_DEST")' && cat > '$MANIFEST_DEST.deploy-tmp' && chmod 0644 '$MANIFEST_DEST.deploy-tmp' && mv '$MANIFEST_DEST.deploy-tmp' '$MANIFEST_DEST'" \
-        || die "écriture du manifeste impossible"
+    MANIFEST_TMP=$(mktemp)
+    printf '%s\n' "$MANIFEST" > "$MANIFEST_TMP"
+    push_file "$MANIFEST_TMP" "$MANIFEST_DEST" 0644 \
+        || { rm -f "$MANIFEST_TMP"; die "écriture du manifeste impossible"; }
+    rm -f "$MANIFEST_TMP"
     echo "~ $MANIFEST_DEST : écrit"
 fi
 echo "$changed fichier(s) installé(s)"
+# shellcheck disable=SC2086  # liste de chemins sans espace (read_table)
+daemon_notice $CHANGED
 
 rssh "service nas-dashboard restart" </dev/null || die "redémarrage de nas-dashboard en échec"
 # Même verrou que la ligne cron : pas deux collectes concurrentes sur l'état.

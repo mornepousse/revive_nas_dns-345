@@ -64,6 +64,18 @@ if read_table "$TMP/t_4col" >/dev/null 2>&1; then fail "4e colonne autre que onc
 printf '%s\n' "scripts/webui.py usr/local/bin/x 0755" > "$TMP/t_rel"
 if read_table "$TMP/t_rel" >/dev/null 2>&1; then fail "destination relative acceptée"; else pass; fi
 
+# Les chemins sont interpolés entre apostrophes dans des commandes ssh.
+reject() { # $1 = ligne, $2 = libellé
+    printf '%s\n' "$1" > "$TMP/t_bad"
+    if read_table "$TMP/t_bad" >/dev/null 2>&1; then fail "$2 accepté"; else pass; fi
+}
+reject "scripts/we'bui.py /usr/local/bin/x 0755" "apostrophe dans la source"
+reject "scripts/webui.py /usr/local/bin/x' 0755" "apostrophe dans la destination"
+reject 'scripts/$webui.py /usr/local/bin/x 0755' "\$ dans la source"
+reject 'scripts/webui.py /usr/local/bin/$(x) 0755' "\$ dans la destination"
+reject "scripts/webui.py /usr/local/bin/x 755" "mode 755 sans zéro initial"
+reject "scripts/webui.py /usr/local/bin/x 0999" "mode 0999"
+
 echo "--- 3. build_manifest ---"
 if build_manifest "$TABLE" > "$TMP/manifest"; then pass; else fail "build_manifest a échoué"; fi
 if sed -n 1p "$TMP/manifest" | grep -Eq '^commit [0-9a-f]{40}$'; then pass; else fail "1re ligne : $(sed -n 1p "$TMP/manifest")"; fi
@@ -81,6 +93,20 @@ while read -r src dest mode once; do
     : "$mode"
 done < "$TMP/entries"
 
+echo "--- 3b. dirty dans un dépôt temporaire ---"
+REPO="$TMP/repo"
+mkdir -p "$REPO/scripts"
+echo "a" > "$REPO/scripts/f.sh"
+echo "scripts/f.sh /usr/local/bin/f.sh 0755" > "$REPO/table"
+( cd "$REPO" && git init -q && git add . \
+  && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm init ) \
+  || fail "dépôt temporaire impossible à créer"
+got=$(cd "$REPO" && build_manifest table | sed -n 2p)
+if [ "$got" = "dirty 0" ]; then pass; else fail "dépôt propre : $got"; fi
+echo "b" > "$REPO/scripts/f.sh"
+got=$(cd "$REPO" && build_manifest table | sed -n 2p)
+if [ "$got" = "dirty 1" ]; then pass; else fail "dépôt modifié : $got"; fi
+
 echo "--- 4. contrat parse_manifest ---"
 got=$(python3 -B -c '
 import sys; sys.path.insert(0, "scripts"); import nas_health
@@ -92,6 +118,50 @@ else:
           "default" if "/etc/default/nas-health" in m["files"] else "sans-default")
 ' "$TMP/manifest")
 if [ "$got" = "nas-health sans-default" ]; then pass; else fail "parse_manifest : $got"; fi
+
+echo "--- 5. remote_state : trois états ---"
+command -v remote_state >/dev/null 2>&1 || fail "remote_state() introuvable"
+HOST=test@example.invalid
+rssh() { return 0; }
+got=$(remote_state /etc/x 2>/dev/null); rc=$?
+if [ "$rc" -eq 0 ] && [ "$got" = "present" ]; then pass; else fail "test -e 0 : [$got] rc $rc"; fi
+rssh() { return 1; }
+got=$(remote_state /etc/x 2>/dev/null); rc=$?
+if [ "$rc" -eq 0 ] && [ "$got" = "absent" ]; then pass; else fail "test -e 1 : [$got] rc $rc"; fi
+rssh() { return 255; }
+got=$(remote_state /etc/x 2>/dev/null); rc=$?
+if [ "$rc" -ne 0 ] && [ "$got" != "absent" ]; then pass; else fail "ssh 255 lu comme [$got] rc $rc"; fi
+
+echo "--- 6. push_file : transfert vérifié ---"
+command -v push_file >/dev/null 2>&1 || fail "push_file() introuvable"
+printf 'ligne %s\n' 1 2 3 4 5 6 7 8 9 > "$TMP/src"
+rssh() { sh -c "$*"; }                       # « NAS » local
+if push_file "$TMP/src" "$TMP/nas/etc/ok" 0644 >/dev/null 2>&1 && cmp -s "$TMP/src" "$TMP/nas/etc/ok"; then
+    pass
+else fail "transfert complet non installé"; fi
+m=$(stat -c %a "$TMP/nas/etc/ok" 2>/dev/null)
+if [ "$m" = "644" ]; then pass; else fail "mode installé : $m"; fi
+rssh() { head -c 10 | sh -c "$*"; }          # ssh coupé : EOF après 10 octets
+if push_file "$TMP/src" "$TMP/nas/etc/trunc" 0644 >/dev/null 2>&1; then
+    fail "transfert tronqué déclaré réussi"
+else pass; fi
+if [ -e "$TMP/nas/etc/trunc" ]; then fail "fichier tronqué installé"; else pass; fi
+if [ -e "$TMP/nas/etc/trunc.deploy-tmp" ]; then fail ".deploy-tmp laissé"; else pass; fi
+echo "ancien" > "$TMP/nas/etc/ok"
+if push_file "$TMP/src" "$TMP/nas/etc/ok" 0644 >/dev/null 2>&1; then fail "tronqué sur existant : réussi"; else pass; fi
+if [ "$(cat "$TMP/nas/etc/ok")" = "ancien" ]; then pass; else fail "fichier existant écrasé par un transfert tronqué"; fi
+
+echo "--- 7. daemon_notice ---"
+command -v daemon_notice >/dev/null 2>&1 || fail "daemon_notice() introuvable"
+got=$(daemon_notice /usr/local/sbin/nas-health /etc/cron.d/nas-health)
+if [ -z "$got" ]; then pass; else fail "aucun démon touché : [$got]"; fi
+got=$(daemon_notice /etc/default/fan-control)
+case "$got" in *"service fan-control restart"*) pass ;; *) fail "fan-control : [$got]" ;; esac
+case "$got" in *smart*) fail "fan-control seul cite smartd : [$got]" ;; *) pass ;; esac
+got=$(daemon_notice /etc/smartd.conf)
+case "$got" in *"service smartmontools reload"*) pass ;; *) fail "smartd : [$got]" ;; esac
+got=$(daemon_notice /etc/init.d/fan-control /etc/smartd.conf | wc -l)
+if [ "$got" -eq 2 ]; then pass; else fail "deux démons : $got ligne(s)"; fi
 
 echo
 echo "deploy: $PASS assertions OK, $FAIL échec(s)"
