@@ -42,9 +42,9 @@ need() {
 
 # Ensembles de fichiers, pris depuis git : les binaires du repo sont gitignorés,
 # un glob aveugle ramasserait les dumps NAND et les images kernel.
-# 'scripts/hooks/pre-push' est nommé explicitement : il n'a pas d'extension .sh
-# et passerait donc entre les mailles du glob.
-mapfile -t SH_FILES < <(git ls-files 'scripts/*.sh' 'scripts/*.init' 'test/*.sh' 'scripts/hooks/pre-push')
+# 'scripts/hooks/pre-push' et 'scripts/nas/repliquer-pugin' sont nommés explicitement :
+# ils n'ont pas d'extension .sh et passeraient donc entre les mailles du glob.
+mapfile -t SH_FILES < <(git ls-files 'scripts/*.sh' 'scripts/*.init' 'test/*.sh' 'scripts/hooks/pre-push' 'scripts/nas/repliquer-pugin')
 mapfile -t PY_FILES < <(git ls-files 'scripts/*.py' 'tftp/*.py' 'test/*.py')
 
 if [ "${#SH_FILES[@]}" -eq 0 ] || [ "${#PY_FILES[@]}" -eq 0 ]; then

@@ -1,0 +1,53 @@
+#!/bin/sh
+# Tire le depot restic de pugin.ovh. Source : scripts/nas/repliquer-pugin du
+# depot (a l'origine ecrit par nas-replication-install.sh).
+#
+# La cible distante (compte et hote) n'est pas dans le depot, qui est public :
+# elle est lue dans $CONF/remote, fichier non suivi, sous la forme
+#   REMOTE=<compte>@<hote>:
+# Les variables REPLICATION_DEST, REPLICATION_CONF et NOTIFY ne servent qu'aux
+# tests (test/unit_repliquer.sh).
+set -eu
+
+DEST="${REPLICATION_DEST:-/srv/data/pugin/restic-depot}"
+CONF="${REPLICATION_CONF:-/etc/restic-replication}"
+NOTIFY="${NOTIFY:-/usr/local/bin/notify.sh}"
+
+# Meme motif que l'ancien sauvegarde-pugin.sh : cette machine n'a pas de
+# OnFailure systemd, donc l'echec doit se dire lui-meme. Sans cela une
+# replication qui s'arrete ne se voit pas — rien ne casse, pugin continue de
+# sauvegarder tres bien dans son coin.
+echec() {
+  echo "$(date '+%F %T') ECHEC: $*" >&2
+  [ -x "$NOTIFY" ] && "$NOTIFY" error "Replication du depot restic de pugin.ovh : $*" "nas" || true
+  exit 1
+}
+
+[ -r "$CONF/remote" ] || echec "config $CONF/remote absente"
+# shellcheck disable=SC1091
+. "$CONF/remote"
+[ -n "${REMOTE:-}" ] || echec "REMOTE vide dans $CONF/remote"
+
+# --delete : le depot doit etre un MIROIR. restic supprime des paquets a chaque
+# prune (retention 7j/4sem/6mois) ; sans --delete, la copie enflerait sans fin.
+#
+# Ce que cela concede : pugin peut effacer la copie du NAS. La replication
+# protege d'une panne materielle, PAS d'un pugin compromis. Pour ce risque-la,
+# c'est la retention interne de restic qui repond — pas ce script.
+rsync -a --delete --numeric-ids --timeout=300 \
+  -e "ssh -i $CONF/id_ed25519 -o IdentitiesOnly=yes \
+      -o UserKnownHostsFile=$CONF/known_hosts -o StrictHostKeyChecking=yes \
+      -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=30 -o BatchMode=yes" \
+  "$REMOTE" "$DEST/" || echec "le tirage rsync a echoue"
+
+# Controle de vraisemblance. Il ne remplace pas un « restic check » — celui-la
+# demande le mot de passe du depot, qui n'a pas a se trouver sur le NAS. Il
+# attrape le cas qui compte : une arborescence rapatriee mais VIDE, ce qui est
+# exactement ce qu'on obtenait avant que les droits de lecture soient ouverts
+# cote pugin. Un depot d'apparence correcte et sans donnees est la pire des
+# sauvegardes : celle qui rassure.
+[ -s "$DEST/config" ] || echec "config absent ou vide — depot invalide"
+n=$(find "$DEST/snapshots" -type f 2>/dev/null | wc -l)
+[ "$n" -gt 0 ] || echec "aucun instantane dans la copie"
+
+echo "$(date '+%F %T') depot restic de pugin.ovh replique : $n instantanes, $(du -sh "$DEST" | cut -f1)"

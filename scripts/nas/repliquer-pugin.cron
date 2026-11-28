@@ -1,0 +1,8 @@
+# Replication quotidienne du depot restic de pugin.ovh, tiree par le NAS.
+# Source : scripts/nas/repliquer-pugin.cron du dépôt. Voir /usr/local/sbin/repliquer-pugin.
+#
+# Cette machine n'a PAS systemd : pas de timer, pas de OnFailure. C'est le
+# script lui-meme qui notifie ses echecs, par notify.sh.
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+30 5 * * * root /usr/local/sbin/repliquer-pugin >> /var/log/repliquer-pugin.log 2>&1
