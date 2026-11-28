@@ -39,7 +39,7 @@ import sys
 #   0x1F: header checksum (8-bit sum of bytes 0x00-0x1E)
 #
 # Data region: 0x200 to 0x200+0x73C60 = 0x73E60
-#   0x4FAAD: hardcoded recovery bootcmd (101 bytes with null)
+#   0x4FAAD: hardcoded recovery bootcmd (102 bytes with null)
 #   0x4FD46: "enaAutoRecovery" string (NOT the trigger — patching this does nothing)
 #   0x54D16: mini firmware fallback bootcmd
 #   0x73094: compiled-in default environment (overridden by NAND env)
