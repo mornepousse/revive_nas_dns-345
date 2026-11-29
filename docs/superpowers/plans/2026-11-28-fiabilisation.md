@@ -632,6 +632,7 @@ def test_banner_unknown_state_says_why(self):  # état absent -> "état du colle
 > **Reports de la revue du Lot 4 (2026-11-28)** :
 > - **Décision de Mae** : `legacy_smart` ne sert plus `temp` d'un relevé de plus de `SMART_TEMP_MAX_AGE = 4500` s (75 min), daté du futur ou mal typé ; un disque en veille a donc une température vide.
 > - **`ha-monitoring.yaml`** (non suivi) : `temp ""` donne 0 °C via `| int` ; ajouter un `default`/`availability_template` — à proposer à Mae, fichier hors dépôt.
+>   **Corrigé le 2026-11-29** : symptôme réel (HA récent) = erreur de gabarit toutes les 30 s, le `int` de HA levant sur `""` sans défaut (pas 0 °C). `value_template` en `int(none)` + `availability: … | is_number` sur les 4 capteurs ; fichier désormais suivi, test structurel `test/test_ha_monitoring.py` (porte 6), qui mord sur 3 mutations.
 
 > **Reports de la revue du Lot 5 (2026-11-28)** — non bloquants :
 > - `deploy.sh` : `flock` sans délai devant `nas-health` (prévoir `flock -w 300`) ; un `.deploy-tmp` peut rester en cas d'échec de `chmod`/`mv` (déploiement à mi-chemin, signalé par `drift`) ; pas de test du cœur d'écriture (faux `ssh` local sous un `DEPLOY_ROOT`).

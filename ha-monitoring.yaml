@@ -1,0 +1,117 @@
+rest:
+  - resource: http://192.168.1.27:8080/api/status
+    scan_interval: 30
+    sensor:
+      - name: "DNS-345 Uptime"
+        unique_id: dns345_uptime
+        value_template: "{{ value_json.uptime }}"
+        icon: mdi:clock-outline
+
+      - name: "DNS-345 Board Temperature"
+        unique_id: dns345_temp_board
+        value_template: "{{ value_json.temps.board }}"
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state_class: measurement
+
+      - name: "DNS-345 SoC Temperature"
+        unique_id: dns345_temp_soc
+        value_template: "{{ value_json.temps.soc | round(1) }}"
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state_class: measurement
+
+      - name: "DNS-345 Fan RPM"
+        unique_id: dns345_fan_rpm
+        value_template: "{{ value_json.fan.rpm }}"
+        unit_of_measurement: "RPM"
+        state_class: measurement
+        icon: mdi:fan
+
+      - name: "DNS-345 Load 1m"
+        unique_id: dns345_load_1m
+        value_template: "{{ value_json.load[0] }}"
+        state_class: measurement
+        icon: mdi:cpu-32-bit
+
+      - name: "DNS-345 Memory Used"
+        unique_id: dns345_mem_pct
+        value_template: "{{ value_json.memory.pct }}"
+        unit_of_measurement: "%"
+        state_class: measurement
+        icon: mdi:memory
+
+      - name: "DNS-345 RAID"
+        unique_id: dns345_raid_state
+        value_template: "{{ value_json.raid }}"
+        icon: mdi:harddisk
+
+      - name: "DNS-345 sda Temperature"
+        unique_id: dns345_sda_temp
+        value_template: "{{ value_json.smart | selectattr('dev','eq','sda') | map(attribute='temp') | first | int(none) }}"
+        availability: "{{ value_json.smart | selectattr('dev','eq','sda') | map(attribute='temp') | first | is_number }}"
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state_class: measurement
+      - name: "DNS-345 sdb Temperature"
+        unique_id: dns345_sdb_temp
+        value_template: "{{ value_json.smart | selectattr('dev','eq','sdb') | map(attribute='temp') | first | int(none) }}"
+        availability: "{{ value_json.smart | selectattr('dev','eq','sdb') | map(attribute='temp') | first | is_number }}"
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state_class: measurement
+      - name: "DNS-345 sdc Temperature"
+        unique_id: dns345_sdc_temp
+        value_template: "{{ value_json.smart | selectattr('dev','eq','sdc') | map(attribute='temp') | first | int(none) }}"
+        availability: "{{ value_json.smart | selectattr('dev','eq','sdc') | map(attribute='temp') | first | is_number }}"
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state_class: measurement
+      - name: "DNS-345 sdd Temperature"
+        unique_id: dns345_sdd_temp
+        value_template: "{{ value_json.smart | selectattr('dev','eq','sdd') | map(attribute='temp') | first | int(none) }}"
+        availability: "{{ value_json.smart | selectattr('dev','eq','sdd') | map(attribute='temp') | first | is_number }}"
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state_class: measurement
+
+    binary_sensor:
+      - name: "DNS-345 Online"
+        unique_id: dns345_online
+        value_template: "{{ value_json is not none }}"
+        device_class: connectivity
+
+      - name: "DNS-345 RAID Problem"
+        unique_id: dns345_raid_problem
+        value_template: "{{ value_json.raid != 'OK' }}"
+        device_class: problem
+
+      - name: "DNS-345 sda Health"
+        unique_id: dns345_sda_problem
+        value_template: "{{ (value_json.smart | selectattr('dev','eq','sda') | map(attribute='health') | first) != 'OK' }}"
+        device_class: problem
+      - name: "DNS-345 sdb Health"
+        unique_id: dns345_sdb_problem
+        value_template: "{{ (value_json.smart | selectattr('dev','eq','sdb') | map(attribute='health') | first) != 'OK' }}"
+        device_class: problem
+      - name: "DNS-345 sdc Health"
+        unique_id: dns345_sdc_problem
+        value_template: "{{ (value_json.smart | selectattr('dev','eq','sdc') | map(attribute='health') | first) != 'OK' }}"
+        device_class: problem
+      - name: "DNS-345 sdd Health"
+        unique_id: dns345_sdd_problem
+        value_template: "{{ (value_json.smart | selectattr('dev','eq','sdd') | map(attribute='health') | first) != 'OK' }}"
+        device_class: problem
+
+      - name: "DNS-345 SSH Down"
+        unique_id: dns345_ssh_down
+        value_template: "{{ not (value_json.services | selectattr('name','eq','SSH') | map(attribute='running') | first) }}"
+        device_class: problem
+      - name: "DNS-345 Samba Down"
+        unique_id: dns345_samba_down
+        value_template: "{{ not (value_json.services | selectattr('name','eq','Samba') | map(attribute='running') | first) }}"
+        device_class: problem
+      - name: "DNS-345 NTP Down"
+        unique_id: dns345_ntp_down
+        value_template: "{{ not (value_json.services | selectattr('name','eq','NTP') | map(attribute='running') | first) }}"
+        device_class: problem
