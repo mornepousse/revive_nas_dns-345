@@ -627,7 +627,7 @@ def test_banner_unknown_state_says_why(self):  # état absent -> "état du colle
 
 ---
 
-- [ ] Lot 5 : pouvoir reconstruire (sauvegarde rootfs, import, déploiement) et mise en service — Tâches 14-17 faites et revues ; Tâche 18 étapes 1-4 faites (déployé le 2026-11-28 21:48, idempotence vérifiée, première sauvegarde rootfs), étapes 5-6 en attente
+- [x] Lot 5 : pouvoir reconstruire (sauvegarde rootfs, import, déploiement) et mise en service — Tâches 14-18 faites (mise en service terminée le 2026-11-29)
 
 > **Reports de la revue du Lot 4 (2026-11-28)** :
 > - **Décision de Mae** : `legacy_smart` ne sert plus `temp` d'un relevé de plus de `SMART_TEMP_MAX_AGE = 4500` s (75 min), daté du futur ou mal typé ; un disque en veille a donc une température vide.
@@ -741,5 +741,11 @@ Usage : `sh scripts/deploy.sh [--dry-run] [--rebaseline-smart] [user@host]` (dé
 - [x] **Étape 3 :** relancer `sh scripts/deploy.sh` → aucune sauvegarde créée dans `/root/backup-deploy/` (idempotence).
 - [x] **Étape 4 :** lancer `/usr/local/sbin/backup-rootfs.sh` à la main ; attendu : ligne `OK` dans `/var/log/backup-rootfs.log`, `stat -c '%U:%G %a' /srv/data/.nas-rootfs` = `root:root 700`, `su -s /bin/sh nobody -c 'ls /srv/data/.nas-rootfs'` refusé, `testparm -s 2>/dev/null | grep -iE 'force user|admin users'` vide (sinon arrêt et discussion), `rootfs_backup` passe à `ok` au collecte suivant, `df /` inchangé.
   > **Fait le 2026-11-28** : `OK rootfs-20261128-220517.tar.gz 1.8G` en 15 min 17 s, `root:root 700`, `df /` inchangé, `rootfs_backup` = `ok`. `su nobody` refusé par PAM (test sans valeur) → remplacé par `runuser -u nasdata|nobody ls` : *Permission denied*. testparm **non vide** : `force user = nasdata` (uid 999) sur `[data]` invité ; contenu illisible mais répertoire renommable par un invité (`/srv/data` à nasdata, 755). **Décision de Mae** : `veto files = /.nas-rootfs/` ajouté à `[data]` dans `/etc/samba/smb.conf` (sauvegarde `/root/backup-deploy/smb.conf.20261128-222925`, `service smbd reload`) ; vérifié en invité depuis le PC : invisible, renommage refusé. README aligné (`force user`, `veto files`). smb.conf reste hors dépôt et hors manifeste.
-- [ ] **Étape 5 :** le lendemain après 5 h 30 : ligne de succès dans `/var/log/repliquer-pugin.log`, `replication.pugin` = `ok`.
-- [ ] **Étape 6 :** retirer `/usr/local/sbin/backup-rootfs.sh` d'origine s'il porte un autre nom ou chemin que la table ; ajouter à `test/run_tests.sh` un contrôle « `state.json` existe et a moins de 15 min ». **Commit** `test(nas): recette — état du collecteur frais`.
+- [x] **Étape 5 :** le lendemain après 5 h 30 : ligne de succès dans `/var/log/repliquer-pugin.log`, `replication.pugin` = `ok`.
+- [x] **Étape 6 :** retirer `/usr/local/sbin/backup-rootfs.sh` d'origine s'il porte un autre nom ou chemin que la table ; ajouter à `test/run_tests.sh` un contrôle « `state.json` existe et a moins de 15 min ». **Commit** `test(nas): recette — état du collecteur frais`.
+  > **Fait le 2026-11-29** : étape 5 — `2026-11-29 05:34:45 depot restic de pugin.ovh replique : 39 instantanes, 32G`, `replication.pugin` = `ok`. Étape 6 — ancien `/usr/local/bin/backup-rootfs.sh` (mars 2026, aucun cron, montait `/dev/sdd1` devenu disque RAID puis `rsync --delete`) copié dans `/root/backup-deploy/backup-rootfs.sh.usr-local-bin.20261129-103131` puis supprimé, avec l'accord de Mae ; section 11 de `test/run_tests.sh` ajoutée (commit `f69d5b2`), recette sur le NAS : 14 PASS, 0 FAIL, 1 WARN.
+
+> **Reports de la mise en service (2026-11-29)** :
+> - **Bug** (session `/flow bug` dédiée, choix de Mae) : `rootfs_backup` repasse à `warn` après chaque rotation de `/var/log/backup-rootfs.log` (logrotate du 2026-11-29 06:42 : la ligne `OK` est dans `.1.gz`, le courant est vide). `Sources.rootfs_log()` lit `_read_file(ROOTFS_LOG)` seul, alors que `replication_log()` passe par `read_rotated_logs()`. Sauvegarde hebdomadaire + rotation mensuelle `rotate 2` : même `.1.gz` ne couvre pas tous les cas, à étudier dans la session.
+> - `freshness.*` = `unknown` (« aucun fichier lisible ») : `divers`, `documents`, `musique`, `photos` sont vides ; le contenu est dans `films`, `series`, `animes`. Quels partages surveiller : à trancher par Mae.
+> - `test/run_tests.sh` section 6 (`systemctl`) ne teste rien sous sysvinit et ne signale rien : rappel du report du Lot 5.
