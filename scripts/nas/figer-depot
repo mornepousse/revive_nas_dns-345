@@ -1,0 +1,86 @@
+#!/bin/sh
+# Fige le miroir du depot restic de pugin.ovh en un instantane date, par liens
+# durs. Source : scripts/nas/figer-depot du depot (a l'origine ecrit par
+# nas-replication-install.sh). Appele par repliquer-pugin apres un tirage
+# REUSSI, controles de vraisemblance passes.
+#
+# Les variables DEST, INSTANTANES et NOTIFY sont transmises par repliquer-pugin
+# (DEST et INSTANTANES) ou surchargees par les tests (test/unit_figer_depot.sh),
+# comme FIGER_LIBRE_MINI_KO.
+#
+# POURQUOI LE LIEN DUR SUFFIT
+#
+# `rsync --delete` supprime un NOM dans le miroir ; l'instantane detient un
+# autre nom pour le meme inode, donc les octets survivent. Quand un paquet
+# change, rsync ecrit un fichier neuf et le renomme : le lien se casse
+# proprement et l'ancienne version reste dans les instantanes anterieurs. Seuls
+# les paquets modifies pesent.
+#
+# NE JAMAIS AJOUTER --inplace AU RSYNC DE repliquer-pugin. Il ecrirait A
+# TRAVERS les liens durs et corromprait les quatorze instantanes d'un seul
+# coup : quatorze repertoires bien presents, tous faux de la meme maniere.
+#
+# Ce montage protege contre la suppression, pas contre la corruption sur place
+# (un rancongiciel qui chiffre le depot cote serveur) : la fenetre de quatorze
+# jours n'est reelle que si quelqu'un verifie une copie figee dans ce delai.
+#
+# CE SCRIPT NE DOIT JAMAIS ECHOUER. Le faire echouer transformerait une
+# sauvegarde valide en replication en echec. Il alerte et rend la main.
+set -u
+
+DEST="${DEST:-/srv/data/pugin/restic-depot}"
+INSTANTANES="${INSTANTANES:-/srv/data/pugin/instantanes}"
+NOTIFY="${NOTIFY:-/usr/local/bin/notify.sh}"
+GARDER=14
+LIBRE_MINI_KO="${FIGER_LIBRE_MINI_KO:-5242880}"   # 5 Go, en kilo-octets
+MOTIF='[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
+
+alerter() {
+  echo "$(date '+%F %T') figer-depot: $*" >&2
+  [ -x "$NOTIFY" ] && "$NOTIFY" error "Instantanes du depot restic de pugin.ovh : $*" "nas" || true
+}
+
+[ -d "$DEST" ] || { alerter "miroir absent : $DEST"; exit 0; }
+mkdir -p "$INSTANTANES" || { alerter "impossible de creer $INSTANTANES"; exit 0; }
+
+# La garde d'espace se declenche PENDANT qu'il reste de la marge pour agir,
+# pas quand le disque est plein.
+libre=$(df -Pk "$INSTANTANES" 2>/dev/null | awk 'NR==2 {print $4}')
+case "$libre" in ''|*[!0-9]*) libre=0 ;; esac
+if [ "$libre" -lt "$LIBRE_MINI_KO" ]; then
+  alerter "moins de $((LIBRE_MINI_KO / 1048576)) Go libres ($((libre / 1048576)) Go) — gel abandonne, le miroir reste valide"
+  exit 0
+fi
+
+# Date locale du NAS (Europe/Paris), pas UTC comme le serveur.
+JOUR=$(date +%F)
+CIBLE="$INSTANTANES/$JOUR"
+
+# Nettoyer les .partiel de TOUS les jours, pas seulement celui-ci : un
+# `cp -al` tue en cours de route (coupure secteur) en laisse un derriere lui,
+# qui encombrerait le repertoire sans jamais etre complete.
+find "$INSTANTANES" -mindepth 1 -maxdepth 1 -type d -name '*.partiel' -exec rm -rf {} +
+
+if ! cp -al "$DEST" "$CIBLE.partiel"; then
+  rm -rf "$CIBLE.partiel"
+  alerter "cp -al a echoue"
+  exit 0
+fi
+
+# Fenetre non atomique : une interruption ici laisse $CIBLE absent et
+# $CIBLE.partiel complet. Sans gravite, le passage suivant nettoie et refige.
+rm -rf "$CIBLE"
+mv "$CIBLE.partiel" "$CIBLE" || { alerter "mv vers $CIBLE a echoue"; exit 0; }
+
+# La retention se compte en NOMBRE, jamais en age : NAS eteint trois semaines,
+# on garde les quatorze derniers tirages reussis. Seuls les noms dates sont
+# comptes et effaces ; le tri lexicographique est chronologique.
+find "$INSTANTANES" -mindepth 1 -maxdepth 1 -type d -name "$MOTIF" | sort \
+  | awk -v g="$GARDER" '{ l[NR] = $0 } END { for (i = 1; i <= NR - g; i++) print l[i] }' \
+  | while IFS= read -r vieux; do
+      rm -rf "$vieux"
+    done
+
+n=$(find "$INSTANTANES" -mindepth 1 -maxdepth 1 -type d -name "$MOTIF" | wc -l | tr -d ' ')
+echo "$(date '+%F %T') instantane $JOUR fige, $n conserves"
+exit 0

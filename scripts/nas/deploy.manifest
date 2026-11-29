@@ -13,5 +13,6 @@ scripts/nas/nas-health.default    /etc/default/nas-health           0644 once
 scripts/nas/notify.sh             /usr/local/bin/notify.sh          0755
 scripts/nas/repliquer-pugin       /usr/local/sbin/repliquer-pugin   0755
 scripts/nas/repliquer-pugin.cron  /etc/cron.d/repliquer-pugin       0644
+scripts/nas/figer-depot           /usr/local/sbin/figer-depot       0755
 scripts/nas/backup-rootfs.sh      /usr/local/sbin/backup-rootfs.sh  0755
 scripts/nas/backup-rootfs.cron    /etc/cron.d/backup-rootfs         0644

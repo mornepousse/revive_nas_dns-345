@@ -1641,6 +1641,7 @@ The Doozan kernel 6.5.7 works but is not the latest. Building a newer kernel req
 │   │   ├── backup-rootfs.cron         # Its cron entry (/etc/cron.d/backup-rootfs)
 │   │   ├── repliquer-pugin            # Pulls the remote restic repository (target in untracked config)
 │   │   ├── repliquer-pugin.cron       # Its cron entry (/etc/cron.d/repliquer-pugin)
+│   │   ├── figer-depot                # Hard-link snapshot of the mirror after each good pull, 14 kept
 │   │   └── notify.sh                  # Discord notification (webhook in /etc/restic/notify.conf)
 │   ├── dashboard.init                 # SysV init script for the web dashboard
 │   ├── fan-control.sh                 # Temperature-based fan daemon
@@ -1664,6 +1665,7 @@ The Doozan kernel 6.5.7 works but is not the latest. Building a newer kernel req
 │   ├── unit_fan_control.sh            # Truth table + properties of the fan state machine
 │   ├── unit_backup_rootfs.sh          # backup-rootfs: md0 check, pruning, log format
 │   ├── unit_repliquer.sh              # repliquer-pugin against a fake rsync
+│   ├── unit_figer_depot.sh            # figer-depot: hard links, rotation to 14, never fails
 │   ├── unit_deploy.sh                 # Deployment table and manifest format
 │   ├── unit_recette.sh                # run_tests.sh service check (sysvinit) against a fake `service`
 │   └── unit_python.sh                 # Python unit tests (every test_*.py, unittest)
