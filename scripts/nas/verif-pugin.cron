@@ -1,0 +1,9 @@
+# Sonde horaire de joignabilite du serveur du depot restic, tiree par le NAS.
+# Source : scripts/nas/verif-pugin.cron du dépôt. Voir /usr/local/sbin/verif-pugin.
+#
+# Cette machine n'a PAS systemd : c'est le script qui alerte, par notify.sh,
+# au deuxieme echec consecutif, une fois par panne, et au retour. Le journal ne
+# recoit une ligne qu'a ces moments-la (ou sur config absente).
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+17 * * * * root /usr/local/sbin/verif-pugin >> /var/log/verif-pugin.log 2>&1

@@ -1,0 +1,91 @@
+#!/bin/sh
+# Sonde horaire : le serveur du depot restic repond-il encore ? Source :
+# scripts/nas/verif-pugin du depot (a l'origine ecrit par
+# nas-replication-install.sh).
+#
+# La cible n'est pas dans le depot, qui est public : l'hote est tire de
+# REMOTE=<compte>@<hote>: dans $CONF/remote, le fichier non suivi que lit deja
+# repliquer-pugin. Le port est celui de SSH, 22 par defaut. Les variables
+# VERIF_CONF, VERIF_PORT, VERIF_ETAT et NOTIFY ne servent qu'aux tests
+# (test/unit_verif_pugin.sh).
+#
+# POURQUOI UNE SONDE SEPAREE DU TIRAGE : le tirage est quotidien. Sans elle, la
+# mort du serveur ne se verrait qu'a l'echec du tirage suivant, jusqu'a 23 h
+# plus tard. Un test TCP ne coute rien.
+#
+# L'ALERTE NE PASSE PAS PAR ntfy, ET NE LE PEUT PAS : ntfy est heberge par la
+# machine surveillee. notify.sh parle a Discord, seul canal qui survive a sa
+# mort.
+#
+# CE QU'ELLE NE COUVRE PAS, et c'est assume : NAS eteint ou maison sans
+# courant, personne ne dit rien.
+set -u
+
+CONF="${VERIF_CONF:-/etc/restic-replication}"
+PORT="${VERIF_PORT:-22}"
+ETAT="${VERIF_ETAT:-/var/lib/verif-pugin/etat}"
+NOTIFY="${NOTIFY:-/usr/local/bin/notify.sh}"
+SEUIL=2
+
+journal() { echo "$(date '+%F %T') verif-pugin: $*"; }
+
+# La config manquante n'alerte pas : repliquer-pugin le fait deja chaque nuit.
+# Elle sort en erreur, dans le journal du cron.
+[ -r "$CONF/remote" ] || { journal "config $CONF/remote absente" >&2; exit 1; }
+# shellcheck disable=SC1091
+. "$CONF/remote"
+HOTE=${REMOTE:-}
+HOTE=${HOTE#*@}
+HOTE=${HOTE%%:*}
+[ -n "$HOTE" ] || { journal "REMOTE vide ou illisible dans $CONF/remote" >&2; exit 1; }
+
+# python3 plutot que nc ou /dev/tcp : nc n'est pas installe sur le NAS, dash
+# n'a pas /dev/tcp, et python3 est un prealable verifie par deploy.sh.
+# timeout borne aussi la resolution DNS, que le delai du socket ne couvre pas.
+joignable() {
+  timeout 20 python3 -c 'import socket, sys
+socket.create_connection((sys.argv[1], int(sys.argv[2])), 10).close()' "$HOTE" "$PORT" \
+    >/dev/null 2>&1
+}
+
+# Ecriture atomique : une coupure entre troncature et ecriture produirait un
+# etat corrompu.
+ecrire_etat() {
+  printf '%s %s\n' "$1" "$2" > "$ETAT.tmp" 2>/dev/null && mv "$ETAT.tmp" "$ETAT" 2>/dev/null
+  return 0
+}
+
+mkdir -p "$(dirname "$ETAT")" 2>/dev/null || true
+echecs=0; alerte=0
+if [ -r "$ETAT" ]; then
+  read -r echecs alerte < "$ETAT" 2>/dev/null || { echecs=0; alerte=0; }
+fi
+# Valider ce qu'on a lu : sous dash, $((echecs + 1)) sur une valeur non
+# numerique termine le script AVANT de reecrire l'etat, et la sonde resterait
+# muette pour toujours.
+case "$echecs" in ''|*[!0-9]*) echecs=0 ;; esac
+case "$alerte" in ''|*[!0-9]*) alerte=0 ;; esac
+
+if joignable; then
+  if [ "$alerte" = "1" ]; then
+    journal "$HOTE repond de nouveau"
+    [ -x "$NOTIFY" ] && "$NOTIFY" info "$HOTE repond de nouveau (port $PORT)" "nas" || true
+  fi
+  ecrire_etat 0 0
+  exit 0
+fi
+
+echecs=$((echecs + 1))
+
+# Une alerte perdue ne doit pas l'etre pour toujours : toutes les 24 heures de
+# panne, on se rearme. Une alerte par jour, jamais par heure.
+[ $((echecs % 24)) -eq 0 ] && alerte=0
+
+if [ "$echecs" -ge "$SEUIL" ] && [ "$alerte" != "1" ]; then
+  # UNE SEULE alerte par panne : une alerte repetee finit par ne plus etre lue.
+  journal "$HOTE ne repond plus (port $PORT, $echecs essais)"
+  [ -x "$NOTIFY" ] && "$NOTIFY" error "$HOTE ne repond plus (port $PORT, $echecs essais)" "nas" || true
+  alerte=1
+fi
+ecrire_etat "$echecs" "$alerte"
+exit 0
