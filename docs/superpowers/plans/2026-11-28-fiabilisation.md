@@ -747,5 +747,6 @@ Usage : `sh scripts/deploy.sh [--dry-run] [--rebaseline-smart] [user@host]` (dé
 
 > **Reports de la mise en service (2026-11-29)** :
 > - **Bug** (session `/flow bug` dédiée, choix de Mae) : `rootfs_backup` repasse à `warn` après chaque rotation de `/var/log/backup-rootfs.log` (logrotate du 2026-11-29 06:42 : la ligne `OK` est dans `.1.gz`, le courant est vide). `Sources.rootfs_log()` lit `_read_file(ROOTFS_LOG)` seul, alors que `replication_log()` passe par `read_rotated_logs()`. Sauvegarde hebdomadaire + rotation mensuelle `rotate 2` : même `.1.gz` ne couvre pas tous les cas, à étudier dans la session.
+>   **Corrigé le 2026-11-29** (`02445ca`) : `rootfs_log()` passe par `read_rotated_logs(…, generations=2)` ; `.2.gz` couvre la rotation hors calendrier par `maxsize 1M` après une sauvegarde en échec bavarde. Déployé (sauvegarde `/root/backup-deploy/20261129-104833/`), `rootfs_backup` = `ok`, « dernière sauvegarde il y a 0 j ».
 > - `freshness.*` = `unknown` (« aucun fichier lisible ») : `divers`, `documents`, `musique`, `photos` sont vides ; le contenu est dans `films`, `series`, `animes`. Quels partages surveiller : à trancher par Mae.
 > - `test/run_tests.sh` section 6 (`systemctl`) ne teste rien sous sysvinit et ne signale rien : rappel du report du Lot 5.
