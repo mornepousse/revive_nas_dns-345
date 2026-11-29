@@ -1665,6 +1665,7 @@ The Doozan kernel 6.5.7 works but is not the latest. Building a newer kernel req
 │   ├── unit_backup_rootfs.sh          # backup-rootfs: md0 check, pruning, log format
 │   ├── unit_repliquer.sh              # repliquer-pugin against a fake rsync
 │   ├── unit_deploy.sh                 # Deployment table and manifest format
+│   ├── unit_recette.sh                # run_tests.sh service check (sysvinit) against a fake `service`
 │   └── unit_python.sh                 # Python unit tests (every test_*.py, unittest)
 └── uboot/                             # NAND dumps (not in git — too large)
 ```
@@ -1672,6 +1673,11 @@ The Doozan kernel 6.5.7 works but is not the latest. Building a newer kernel req
 > `test/run_tests.sh` and `test/host_checks.sh` are not interchangeable: the first
 > reads live hardware state (RAID, SMART, Samba) and only means anything on the
 > NAS itself; the second is what CI and the git hooks run.
+>
+> The NAS runs sysvinit, not systemd: the acceptance suite checks services with
+> `service NAME status` (Debian init script names: `ssh`, `smbd`) and counts any
+> non-zero code as a FAIL. Sourced with `RUN_TESTS_LIB=1`, `run_tests.sh` stops
+> after defining its functions, which is how `test/unit_recette.sh` tests it on the host.
 
 > Binary files (uImage, zImage, NAND dumps, Debian rootfs tarball) are in `.gitignore`. Download the [Doozan rootfs](https://forum.doozan.com/read.php?2,12096) and build them yourself (Phase 4).
 
