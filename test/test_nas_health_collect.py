@@ -62,7 +62,7 @@ REPL = fixture("repliquer.log")
 
 DEVICES = ("sda", "sdb", "sdc", "sdd")
 EXPECTED = {"raid", "scrub", "smartd", "space./", "space./srv/data", "replication.pugin",
-            "freshness.pugin", "rootfs_backup", "filesystems", "ata_errors", "clock",
+            "replication.snapshots", "freshness.pugin", "rootfs_backup", "filesystems", "ata_errors", "clock",
             "notify_config", "drift"} | {f"smart.{d}" for d in DEVICES}
 
 
@@ -121,6 +121,10 @@ class FakeProbes:
 
     def replication_log(self):
         return REPL
+
+    def snapshot_names(self):
+        # Gels de figer-depot : la veille et le jour de NOW.
+        return [time.strftime("%Y-%m-%d", time.localtime(NOW - d * DAY)) for d in (1, 0)]
 
     def notify_conf(self):
         return 'DISCORD_WEBHOOK="configure"\n'
@@ -183,7 +187,7 @@ class TestCollect(unittest.TestCase):
         p = FakeProbes()
         for name in ("mdstat", "sync_action", "last_sync_action", "mismatch_cnt", "dmesg",
                      "btime", "smartctl", "smartd_running", "ntp_running", "mounts",
-                     "statvfs", "tune2fs", "replication_log", "notify_conf", "rootfs_log",
+                     "statvfs", "tune2fs", "replication_log", "snapshot_names", "notify_conf", "rootfs_log",
                      "manifest", "sha256", "top_dirs", "newest_mtime"):
             setattr(p, name, raise_(OSError(f"{name} en panne")))
         s = collect(None, p, load_config(None), NOW, force=True)

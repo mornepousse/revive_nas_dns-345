@@ -1307,6 +1307,7 @@ into `ok`. The global status is the worst check, in this order:
 | `smartd` | `smartd` process | stopped → warn |
 | `space./`, `space./srv/data` | % used (as `df`) | ≥ 85 % warn, ≥ 95 % crit; not mounted → `unknown` |
 | `replication.pugin` | last success in `/var/log/repliquer-pugin.log` (rotated `.1` and `.1.gz` included), repository size history | last success older than 36 h → crit; `/srv/data` projected full in less than 60 days → warn |
+| `replication.snapshots` | newest dated snapshot (`YYYY-MM-DD`) that `figer-depot` left in `/srv/data/pugin/instantanes` | newest older than 48 h, counted from its local midnight → warn; none → warn |
 | `freshness.<dir>` | newest file mtime in each top-level directory of `/srv/data` | shown only; optional per-directory threshold `FRESHNESS_MAX_DAYS_<dir>` |
 | `rootfs_backup` | last successful rootfs archive in `/var/log/backup-rootfs.log` | older than 8 days → warn; none → warn |
 | `filesystems` | `/` and `/srv/data` mounted, not `ro`; `tune2fs -l` error count | missing or `ro` → crit; errors > 0 → warn |
@@ -1333,6 +1334,7 @@ value, commented out. Uncomment a line to change it.
 | `SCRUB_MAX_DAYS` | 40 |
 | `REPLICATION_MAX_HOURS` | 36 |
 | `PROJECTION_MIN_DAYS` | 60 |
+| `SNAPSHOTS_DIR` / `SNAPSHOTS_MAX_HOURS` | `/srv/data/pugin/instantanes` / 48 |
 | `ROOTFS_BACKUP_MAX_DAYS` | 8 |
 | `MIN_YEAR` | 2026 |
 | `EXPENSIVE_PERIOD_S` | 3600 |

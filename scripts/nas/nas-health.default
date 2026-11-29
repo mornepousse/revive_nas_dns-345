@@ -12,6 +12,11 @@
 #REPLICATION_MAX_HOURS=36
 # Projection de remplissage de DATA_MOUNT : warn en dessous de N jours.
 #PROJECTION_MIN_DAYS=60
+# Instantanés figés par figer-depot (un répertoire AAAA-MM-JJ par tirage
+# réussi) : warn si le plus récent date de plus de N heures (comptées depuis
+# son minuit local), ou s'il n'y en a aucun.
+#SNAPSHOTS_DIR=/srv/data/pugin/instantanes
+#SNAPSHOTS_MAX_HOURS=48
 
 # Dernière archive du rootfs réussie : warn au-delà de N jours.
 #ROOTFS_BACKUP_MAX_DAYS=8

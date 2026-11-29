@@ -91,6 +91,7 @@ class TestConfig(unittest.TestCase):
         expected = {
             "SPACE_WARN_PCT": 85, "SPACE_CRIT_PCT": 95, "SCRUB_MAX_DAYS": 40,
             "REPLICATION_MAX_HOURS": 36, "PROJECTION_MIN_DAYS": 60,
+            "SNAPSHOTS_DIR": "/srv/data/pugin/instantanes", "SNAPSHOTS_MAX_HOURS": 48,
             "ROOTFS_BACKUP_MAX_DAYS": 8, "MIN_YEAR": 2026, "EXPENSIVE_PERIOD_S": 3600,
             "SMART_STALE_S": 86400, "SMART_DEVICES": "sda sdb sdc sdd",
             "DATA_MOUNT": "/srv/data", "DATA_DEVICE": "/dev/md0", "ROOT_DEVICE": "/dev/sda1",

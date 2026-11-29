@@ -45,6 +45,8 @@ DEFAULTS = {
     "SCRUB_MAX_DAYS": 40,
     "REPLICATION_MAX_HOURS": 36,
     "PROJECTION_MIN_DAYS": 60,
+    "SNAPSHOTS_DIR": "/srv/data/pugin/instantanes",
+    "SNAPSHOTS_MAX_HOURS": 48,
     "ROOTFS_BACKUP_MAX_DAYS": 8,
     "MIN_YEAR": 2026,
     "EXPENSIVE_PERIOD_S": 3600,
@@ -649,6 +651,46 @@ def eval_replication(entries, free_bytes, now: int, max_hours: int, min_days: in
     return make_check(worst(statuses), value, " ; ".join(notes), now)
 
 
+_SNAPSHOT_NAME = re.compile(r"^\d{4}-\d\d-\d\d$")
+
+
+def parse_snapshot_names(names):
+    """Noms des instantanés de figer-depot (AAAA-MM-JJ, date locale) -> epochs
+    de minuit local, triés ; None si la liste est illisible. Les autres noms
+    (.partiel interrompu, date invalide) sont ignorés."""
+    if names is None:
+        return None
+    out = []
+    for name in names:
+        if not _SNAPSHOT_NAME.match(name):
+            continue
+        try:
+            out.append(int(time.mktime(time.strptime(name, "%Y-%m-%d"))))
+        except (ValueError, OverflowError):
+            continue
+    return sorted(out)
+
+
+def eval_snapshots(epochs, now: int, max_hours: int) -> dict:
+    """Plus récent instantané figé : warn au-delà de max_hours après son minuit
+    local, ou s'il n'y en a aucun. warn et non crit : le miroir lui-même est
+    surveillé par replication.pugin ; ici c'est la protection contre une
+    suppression côté serveur qui vieillit."""
+    if epochs is None:
+        return make_check("unknown", None, "répertoire des instantanés illisible", now)
+    if not epochs:
+        return make_check("warn", None, "aucun instantané figé", now)
+    newest = max(epochs)
+    day = time.strftime("%Y-%m-%d", time.localtime(newest))
+    value = {"newest": newest, "count": len(epochs)}
+    if _past_epoch(newest, now) is None:
+        return make_check("unknown", value, f"instantané daté du futur ({day}, horloge ?)", now)
+    detail = f"dernier instantané du {day}, {len(epochs)} conservés"
+    if now - newest > max_hours * 3600:
+        return make_check("warn", value, f"{detail} (seuil {max_hours} h)", now)
+    return make_check("ok", value, detail, now)
+
+
 # --- Fraîcheur, sauvegarde du rootfs, dérive ------------------------------------
 
 def newest_mtime(path: str):
@@ -934,6 +976,15 @@ class Probes:
     def replication_log(self):
         return read_rotated_logs(REPLICATION_LOG)
 
+    def snapshot_names(self):
+        """Sous-répertoires de SNAPSHOTS_DIR ; [] s'il n'existe pas encore
+        (avant le premier gel de figer-depot)."""
+        try:
+            with os.scandir(self.cfg["SNAPSHOTS_DIR"]) as it:
+                return [e.name for e in it if e.is_dir(follow_symlinks=False)]
+        except FileNotFoundError:
+            return []
+
     def notify_conf(self):
         return _read_file(NOTIFY_CONF, missing_ok=True)
 
@@ -1094,6 +1145,8 @@ def collect(prev, probes, cfg: dict, now: int, force: bool = False,
         return eval_replication(entries, free, now, cfg["REPLICATION_MAX_HOURS"],
                                 cfg["PROJECTION_MIN_DAYS"])
     run("replication.pugin", replication)
+    run("replication.snapshots", lambda: eval_snapshots(
+        parse_snapshot_names(probes.snapshot_names()), now, cfg["SNAPSHOTS_MAX_HOURS"]))
 
     # Fraîcheur : contrôle coûteux, un par dossier de 1er niveau. Si /srv/data
     # n'est pas monté, le parcours mesurerait un dossier vide du rootfs.
