@@ -5,12 +5,14 @@
 # La cible distante (compte et hote) n'est pas dans le depot, qui est public :
 # elle est lue dans $CONF/remote, fichier non suivi, sous la forme
 #   REMOTE=<compte>@<hote>:
-# Les variables REPLICATION_DEST, REPLICATION_CONF et NOTIFY ne servent qu'aux
-# tests (test/unit_repliquer.sh).
+# Les variables REPLICATION_DEST, REPLICATION_CONF, REPLICATION_INSTANTANES,
+# REPLICATION_FIGER et NOTIFY ne servent qu'aux tests (test/unit_repliquer.sh).
 set -eu
 
 DEST="${REPLICATION_DEST:-/srv/data/pugin/restic-depot}"
 CONF="${REPLICATION_CONF:-/etc/restic-replication}"
+INSTANTANES="${REPLICATION_INSTANTANES:-/srv/data/pugin/instantanes}"
+FIGER="${REPLICATION_FIGER:-/usr/local/sbin/figer-depot}"
 NOTIFY="${NOTIFY:-/usr/local/bin/notify.sh}"
 
 # Meme motif que l'ancien sauvegarde-pugin.sh : cette machine n'a pas de
@@ -31,9 +33,13 @@ echec() {
 # --delete : le depot doit etre un MIROIR. restic supprime des paquets a chaque
 # prune (retention 7j/4sem/6mois) ; sans --delete, la copie enflerait sans fin.
 #
-# Ce que cela concede : pugin peut effacer la copie du NAS. La replication
-# protege d'une panne materielle, PAS d'un pugin compromis. Pour ce risque-la,
-# c'est la retention interne de restic qui repond — pas ce script.
+# Ce que cela concede : pugin peut effacer le miroir du NAS. Les instantanes de
+# figer-depot (ci-dessous) gardent les quatorze derniers tirages reussis.
+#
+# NE JAMAIS AJOUTER --inplace ICI. Les instantanes de figer-depot sont des liens
+# durs vers ces fichiers : --inplace ecrirait A TRAVERS eux et les corromprait
+# tous d'un coup, sans que rien ne change d'apparence. test/unit_repliquer.sh
+# echoue si l'option apparait dans le code.
 rsync -a --delete --numeric-ids --timeout=300 \
   -e "ssh -i $CONF/id_ed25519 -o IdentitiesOnly=yes \
       -o UserKnownHostsFile=$CONF/known_hosts -o StrictHostKeyChecking=yes \
@@ -49,5 +55,16 @@ rsync -a --delete --numeric-ids --timeout=300 \
 [ -s "$DEST/config" ] || echec "config absent ou vide — depot invalide"
 n=$(find "$DEST/snapshots" -type f 2>/dev/null | wc -l)
 [ "$n" -gt 0 ] || echec "aucun instantane dans la copie"
+
+# Figer APRES les controles de vraisemblance, jamais avant : figer un miroir
+# vide ou interrompu donnerait une copie inutilisable qui rassure. DEST et
+# INSTANTANES sont transmis explicitement, pour que figer-depot fige bien CE
+# miroir et pas son propre defaut. Son echec ne fait pas echouer le tirage : il
+# alerte lui-meme. Appele avant la ligne de succes, qui reste la derniere du
+# passage.
+if [ -x "$FIGER" ]; then
+  DEST="$DEST" INSTANTANES="$INSTANTANES" NOTIFY="$NOTIFY" "$FIGER" \
+    || echo "$(date '+%F %T') figer-depot a echoue (code $?), le tirage reste valide" >&2
+fi
 
 echo "$(date '+%F %T') depot restic de pugin.ovh replique : $n instantanes, $(du -sh "$DEST" | cut -f1)"
