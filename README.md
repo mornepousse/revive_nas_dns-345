@@ -1416,7 +1416,8 @@ sh scripts/deploy.sh root@<nas-ip>      # another host
   `/etc/restic-replication/remote` readable on the NAS, and `nice`, `ionice`,
   `flock`, `python3` installed. `remote` holds the replication target, one line
   `REMOTE=<account>@<host>:`, mode `0600`, owner root. It is not in this public
-  repository; without it `repliquer-pugin` fails at its next run.
+  repository; without it `repliquer-pugin` fails at its next run. `verif-pugin`
+  reads the host to probe from the same line.
 - Every destination that differs is copied to `/root/backup-deploy/<YYYYmmdd-HHMMSS>/`
   before being replaced (written as `dest.deploy-tmp`, then `chmod` and `mv`).
 - `once` entries (`/etc/default/nas-health`) are installed only when absent, so
@@ -1429,6 +1430,24 @@ sh scripts/deploy.sh root@<nas-ip>      # another host
 - Then `nas-dashboard` is restarted, `nas-health --force` runs (under the cron's
   lock) and the global `health.status` read from `/api/status` is printed.
 - Run twice with no change: no backup directory, no file touched.
+
+### Replication snapshots and reachability probe
+
+`repliquer-pugin` mirrors the remote restic repository with `rsync --delete`, so a
+deletion on the server reaches the NAS the next night. After every pull that passes
+its sanity checks, it calls `scripts/nas/figer-depot`, which hard-links the mirror
+(`cp -al`) into `/srv/data/pugin/instantanes/YYYY-MM-DD` and keeps the 14 most
+recent; only changed pack files take space. Its failure is logged and alerted but
+never fails the pull. **Never add `--inplace` to that rsync**: it would write through
+the hard links and corrupt every snapshot at once (`test/unit_repliquer.sh` fails if
+it appears). Snapshots protect against deletion, not against in-place corruption on
+the server: check a frozen copy (`restic check --read-data` from a workstation)
+within the 14-day window.
+
+`scripts/nas/verif-pugin` (cron hourly, `scripts/nas/verif-pugin.cron`) opens a TCP
+connection to the server's SSH port: two consecutive failures send one alert through
+`notify.sh` (re-armed every 24 h of outage), and a message when it answers again.
+Its state is in `/var/lib/verif-pugin/etat`, its log in `/var/log/verif-pugin.log`.
 
 `/root/transfert.sh` on the NAS is deliberately **not** in the repository: it was a
 one-off copy script and contains a remote address and account.
