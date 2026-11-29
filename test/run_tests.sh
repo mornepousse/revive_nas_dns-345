@@ -215,6 +215,23 @@ fi
 echo
 
 # -----------------------------------------------
+echo "--- 11. Health collector ---"
+# Le cron */5 réécrit state.json ; 15 min laissent passer deux tours manqués
+# (flock -n saute un tour si le précédent dure encore).
+STATE=/var/lib/nas-health/state.json
+if [ ! -f "$STATE" ]; then
+    fail "nas-health: $STATE missing"
+else
+    AGE=$(( $(date +%s) - $(stat -c %Y "$STATE") ))
+    if [ "$AGE" -lt 900 ]; then
+        pass "nas-health: state.json ${AGE}s old"
+    else
+        fail "nas-health: state.json stale (${AGE}s old, max 900s)"
+    fi
+fi
+echo
+
+# -----------------------------------------------
 echo "========================================"
 echo " Results: $PASS PASS, $FAIL FAIL, $WARN WARN"
 echo "========================================"
