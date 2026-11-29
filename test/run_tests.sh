@@ -12,6 +12,25 @@ pass() { echo "  [PASS] $1"; PASS=$((PASS+1)); }
 fail() { echo "  [FAIL] $1"; FAIL=$((FAIL+1)); }
 warn() { echo "  [WARN] $1"; WARN=$((WARN+1)); }
 
+# Le NAS est sous sysvinit (pas de systemctl) : un service est interrogé par son
+# script d'init (`service NAME status`, codes LSB : 0 en marche, 3 arrêté,
+# 4 inconnu). Tout code non nul, script absent compris, est un FAIL.
+check_service() {
+    local rc
+    service "$1" status >/dev/null 2>&1
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
+        pass "$1: running"
+    else
+        fail "$1: not running (service $1 status, rc=$rc)"
+    fi
+}
+
+# Sourcé par test/unit_recette.sh : s'arrêter avant toute sonde matérielle.
+if [ "${RUN_TESTS_LIB:-0}" = 1 ]; then
+    return 0 2>/dev/null || exit 0
+fi
+
 echo "========================================"
 echo " DNS-345 Debian system test suite"
 echo " $(date)"
@@ -110,14 +129,9 @@ echo
 
 # -----------------------------------------------
 echo "--- 6. Services ---"
-for SVC in sshd smbd; do
-    if systemctl is-active "$SVC" &>/dev/null; then
-        pass "$SVC: active"
-    else
-        if systemctl list-unit-files | grep -q "$SVC"; then
-            fail "$SVC: not active"
-        fi
-    fi
+# Noms des scripts d'init Debian : ssh (et non sshd), smbd.
+for SVC in ssh smbd; do
+    check_service "$SVC"
 done
 
 # Check SSH port
