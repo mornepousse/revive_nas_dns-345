@@ -130,6 +130,21 @@ class TestRotatedLogs(unittest.TestCase):
             self.assertEqual(parse_replication_log(text),
                              [(local_epoch("2026-11-28 05:34:17"), 38, 30 * GIB)])
 
+    def test_read_rotated_logs_generations(self):
+        # .2.gz lu seulement si demandé, et toujours avant .1.gz puis le courant.
+        with tempfile.TemporaryDirectory() as d:
+            base = os.path.join(d, "repliquer-pugin.log")
+            with gzip.open(base + ".2.gz", "wt", encoding="utf-8") as f:
+                f.write(success_line("2026-11-13 05:31:00", 35, "11G") + "\n")
+            with gzip.open(base + ".1.gz", "wt", encoding="utf-8") as f:
+                f.write(success_line("2026-11-20 05:32:06", 36, "13G") + "\n")
+            with open(base, "w", encoding="utf-8") as f:
+                f.write(success_line("2026-11-28 05:34:17", 38, "30G") + "\n")
+            self.assertNotIn("11G", read_rotated_logs(base))
+            text = read_rotated_logs(base, generations=2)
+            self.assertLess(text.index("11G"), text.index("13G"))
+            self.assertLess(text.index("13G"), text.index("30G"))
+
     def test_read_rotated_logs_none_when_nothing(self):
         with tempfile.TemporaryDirectory() as d:
             self.assertIsNone(read_rotated_logs(os.path.join(d, "repliquer-pugin.log")))

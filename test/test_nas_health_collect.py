@@ -7,6 +7,7 @@ Fichiers temporaires dans tempfile, aucun état global modifié.
 """
 
 import copy
+import gzip
 import io
 import signal
 import json
@@ -29,6 +30,7 @@ from nas_health import (  # noqa: E402
     is_watched_top_dir,
     load_config,
     main,
+    parse_rootfs_log,
     run_bounded,
     smartctl_output_usable,
     write_state_atomic,
@@ -628,6 +630,44 @@ class TestProbesReturnCodes(unittest.TestCase):
         self.assertIs(self.probes(rc=1).smartd_running(), False)
         self.assertIsNone(self.probes(rc=2).ntp_running())
         self.assertIsNone(self.probes(exc=subprocess.TimeoutExpired("pidof", 60)).ntp_running())
+
+
+class TestRootfsLogRotation(unittest.TestCase):
+    """Probes.rootfs_log() lit les générations de logrotate, pas le seul courant.
+
+    /etc/logrotate.d/nas : backup-rootfs.log en monthly, rotate 2, compress,
+    maxsize 1M. Le chemin est surchargé sur l'instance, jamais sur le module.
+    """
+
+    def probes_at(self, base):
+        p = Probes(load_config(None), run=fake_runner())
+        p.rootfs_log_path = base
+        return p
+
+    def test_ok_in_first_generation_after_monthly_rotation(self):
+        # Constat du 2026-11-29 06:42 : courant vide, ligne OK dans .1.gz.
+        with tempfile.TemporaryDirectory() as d:
+            base = os.path.join(d, "backup-rootfs.log")
+            open(base, "w", encoding="utf-8").close()
+            with gzip.open(base + ".1.gz", "wt", encoding="utf-8") as f:
+                f.write("tar: ./sys: file changed as we read it\n"
+                        "2026-11-28 22:20:34 OK rootfs-20261128-220517.tar.gz 1.8G\n")
+            self.assertEqual(parse_rootfs_log(self.probes_at(base).rootfs_log()),
+                             local_epoch("2026-11-28 22:20:34"))
+
+    def test_ok_in_second_generation_after_maxsize_rotation(self):
+        # Sauvegarde en échec qui dépasse maxsize 1M : rotation hors calendrier,
+        # le dernier OK de la semaine précédente glisse dans .2.gz.
+        with tempfile.TemporaryDirectory() as d:
+            base = os.path.join(d, "backup-rootfs.log")
+            open(base, "w", encoding="utf-8").close()
+            with gzip.open(base + ".2.gz", "wt", encoding="utf-8") as f:
+                f.write("2026-11-21 03:42:10 OK rootfs-20261121-033000.tar.gz 1.8G\n")
+            with gzip.open(base + ".1.gz", "wt", encoding="utf-8") as f:
+                f.write("tar: ./x: Cannot open: Input/output error\n" * 3
+                        + "2026-11-28 03:31:02 ECHEC: tar a echoue (code 2)\n")
+            self.assertEqual(parse_rootfs_log(self.probes_at(base).rootfs_log()),
+                             local_epoch("2026-11-21 03:42:10"))
 
 
 if __name__ == "__main__":

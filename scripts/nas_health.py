@@ -559,12 +559,17 @@ def parse_replication_log(text):
     return out
 
 
-def read_rotated_logs(base: str):
-    """base.1.gz, base.1 puis base concaténés (ordre chronologique de logrotate) ;
-    None si aucun n'a pu être lu. Juste après une rotation, le dernier succès
-    est dans .1 ou .1.gz : ne lire que base donnerait un crit à tort."""
+def read_rotated_logs(base: str, generations: int = 1):
+    """base.N.gz, base.N, …, base.1.gz, base.1 puis base concaténés (ordre
+    chronologique de logrotate), N = generations ; None si aucun n'a pu être lu.
+    Juste après une rotation, le dernier succès est dans .1 ou .1.gz : ne lire
+    que base donnerait un crit à tort."""
+    candidates = []
+    for n in range(generations, 0, -1):
+        candidates += [(f"{base}.{n}.gz", gzip.open), (f"{base}.{n}", open)]
+    candidates.append((base, open))
     parts = []
-    for path, opener in ((base + ".1.gz", gzip.open), (base + ".1", open), (base, open)):
+    for path, opener in candidates:
         try:
             with opener(path, "rt", encoding="utf-8", errors="replace") as f:
                 text = f.read()
@@ -772,6 +777,10 @@ def eval_drift(manifest, actual: dict, now: int) -> dict:
 PROBE_TIMEOUT_S = 60
 REPLICATION_LOG = "/var/log/repliquer-pugin.log"
 ROOTFS_LOG = "/var/log/backup-rootfs.log"
+# /etc/logrotate.d/nas : backup-rootfs.log en « monthly, rotate 2, maxsize 1M ».
+# Une sauvegarde en échec qui dépasse 1M force une rotation hors calendrier et
+# pousse le dernier OK, vieux d'une semaine, jusque dans .2.gz.
+ROOTFS_LOG_GENERATIONS = 2
 NOTIFY_CONF = "/etc/restic/notify.conf"
 MANIFEST_PATH = "/var/lib/nas-health/manifest"
 _DEV_NAME = re.compile(r"^[A-Za-z0-9]+$")
@@ -928,8 +937,10 @@ class Probes:
     def notify_conf(self):
         return _read_file(NOTIFY_CONF, missing_ok=True)
 
+    rootfs_log_path = ROOTFS_LOG
+
     def rootfs_log(self):
-        return _read_file(ROOTFS_LOG, missing_ok=True)
+        return read_rotated_logs(self.rootfs_log_path, ROOTFS_LOG_GENERATIONS)
 
     def manifest(self):
         return _read_file(MANIFEST_PATH, missing_ok=True)
